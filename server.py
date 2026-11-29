@@ -3,11 +3,41 @@ from pathlib import Path
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+from datetime import timezone
 ROOT=Path(__file__).resolve().parent
 DATA=Path(os.environ.get('BOVIMAX_DATA',str(Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'BoviMax'/'data')))
 DATA.mkdir(parents=True,exist_ok=True); BACK=DATA/'backups'; BACK.mkdir(exist_ok=True)
 DB=DATA/'bovimax.sqlite3'; LOCK=threading.RLock(); TOKEN=secrets.token_hex(24); PORT=8765
 KEYS=('animals','weights','moves','sales'); DEFAULT={'days':30,'target':450,'farms':'','breeds':'','pastures':''}
+VERSION=json.loads((ROOT/'version.json').read_text(encoding='utf-8'))['version']
+UPDATE_LOG=DATA/'update_history.json'
+UPDATE_LOCK=threading.RLock()
+def update_history():
+ with UPDATE_LOCK:
+  try: return json.loads(UPDATE_LOG.read_text(encoding='utf-8'))
+  except (OSError, ValueError): return []
+def update_event(kind,message,**extra):
+ with UPDATE_LOCK:
+  rows=update_history(); rows.insert(0,dict(kind=kind,message=message,date=datetime.now(timezone.utc).isoformat(),version=VERSION,**extra))
+  tmp=UPDATE_LOG.with_suffix('.tmp'); tmp.write_text(json.dumps(rows[:100],ensure_ascii=False),encoding='utf-8'); os.replace(tmp,UPDATE_LOG)
+def observe_version():
+ with UPDATE_LOCK:
+  old=next((r for r in update_history() if r.get('kind')=='version'),None)
+  if not old or old.get('version')!=VERSION: update_event('version','Versão observada ao iniciar o servidor')
+def check_update():
+ try:
+  req=Request('https://api.github.com/repos/Phna-b/controle-de-bois/releases/latest',headers={'User-Agent':'Controle-de-bois','Accept':'application/vnd.github+json'})
+  with urlopen(req,timeout=5) as response:
+   raw=response.read(2_000_001)
+  if len(raw)>2_000_000: raise ValueError('Resposta excessiva')
+  release=json.loads(raw); tag=release['tag_name']
+  if not re.fullmatch(r'v\d+\.\d+\.\d+',tag) or release.get('draft') or release.get('prerelease'): raise ValueError('Versão inválida')
+  available=tuple(map(int,tag[1:].split('.')))>tuple(map(int,VERSION.split('.')))
+  result={'available':available,'latest':tag,'message':('Nova versão disponível. Encerre o servidor e abra pelo atalho para atualizar.' if available else 'Você está com a versão estável mais recente.')}
+ except Exception:
+  result={'available':False,'latest':None,'message':'Não foi possível consultar o GitHub. O aplicativo continua funcionando offline.'}
+ update_event('check',result['message'],latest=result['latest']); return result
 def connect():
  c=sqlite3.connect(DB); c.execute('PRAGMA foreign_keys=ON'); return c
 
@@ -90,6 +120,7 @@ class Handler(BaseHTTPRequestHandler):
   if not self.allowed(): return self.send({'error':'Host inválido'},403)
   path=urlparse(self.path).path
   with LOCK:
+   if path=='/api/update-info': return self.send({'version':VERSION,'history':update_history()})
    if path=='/api/state':
     d,r=state(); return self.send({'data':d,'revision':r,'token':TOKEN})
    if path=='/api/backups': return self.send({'path':str(DATA),'files':[p.name for p in sorted(BACK.glob('*.sqlite3'),reverse=True)],'carbon':(ROOT/'vendor/carbon.css').exists()})
@@ -98,13 +129,14 @@ class Handler(BaseHTTPRequestHandler):
   elif path=='/vendor/xlsx.js': p=ROOT/'vendor/xlsx.js'
   else: return self.send({'error':'Não encontrado'},404)
   if not p.exists(): return self.send({'error':'Dependência não instalada'},404)
-  self.send_response(200); self.send_header('Content-Type',{'html':'text/html; charset=utf-8','css':'text/css','js':'application/javascript'}[p.suffix[1:]]); self.end_headers(); self.wfile.write(p.read_bytes())
+  self.send_response(200); self.send_header('Cache-Control','no-store'); self.send_header('Content-Type',{'html':'text/html; charset=utf-8','css':'text/css','js':'application/javascript'}[p.suffix[1:]]); self.end_headers(); self.wfile.write(p.read_bytes())
  def do_POST(self):
   if not self.allowed() or self.headers.get('X-BoviMax-Token')!=TOKEN: return self.send({'error':'Acesso negado'},403)
   try:
    length=int(self.headers.get('Content-Length','0'))
    if not 0<length<100_000_000: raise ValueError('Tamanho inválido')
    d=json.loads(self.rfile.read(length)); path=urlparse(self.path).path
+   if path=='/api/check-update': return self.send(check_update())
    with LOCK:
     if path=='/api/state': return self.send({'revision':write(d['data'],d['revision'],d.get('importing',False))})
     if path=='/api/backup': return self.send({'file':backup()})
@@ -123,6 +155,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
  init()
  if '--test' in sys.argv: print(state()); sys.exit()
+ observe_version()
  server=ThreadingHTTPServer(('127.0.0.1',PORT),Handler)
  print('Controle de bois: http://127.0.0.1:8765 | Dados:',DATA,flush=True)
  if '--no-browser' not in sys.argv: threading.Timer(.5,lambda:webbrowser.open('http://127.0.0.1:8765')).start()
