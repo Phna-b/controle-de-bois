@@ -1,0 +1,20 @@
+name: Publicar atualização
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python prepare.py
+      - run: python package_release.py
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME controle-de-bois-update.zip controle-de-bois-instalador.zip --generate-notes --verify-tag
