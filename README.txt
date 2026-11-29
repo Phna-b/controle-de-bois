@@ -1,9 +1,9 @@
-# Controle de bois 2.3.0
+# Controle de bois 2.3.1
 
 Repositório: Phna-b/controle-de-bois. Nunca publique dados reais.
 
 ## Publicação
-Copie o conteúdo deste projeto para o repositório, incluindo `.github`, substituindo arquivos anteriores. Commit, push e tag `v2.3.0`. A release será criada pelo GitHub Actions após gerar os recursos Carbon V10/SheetJS, ZIPs e instalador Windows EXE com Python/Tkinter incorporados (PyInstaller + Inno Setup). Não crie a release manualmente antes do workflow.
+Copie o conteúdo deste projeto para o repositório, incluindo `.github`, substituindo arquivos anteriores. Commit, push e tag `v2.3.1`. A release será criada pelo GitHub Actions após gerar os recursos Carbon V10/SheetJS, ZIPs e instalador Windows EXE com Python/Tkinter incorporados (PyInstaller + Inno Setup). Não crie a release manualmente antes do workflow.
 
 ## Migração da V2.2.2
 Encerre o servidor e a janela anterior, exporte um JSON por precaução e execute `controle-de-bois-setup.exe` da release. A instalação é por usuário, sem exigir Python ou administrador. O atualizador antigo rejeita o novo formato de ZIP: esta instalação manual é necessária uma vez. O banco existente em `%LOCALAPPDATA%\BoviMax\data` não é substituído. O ZIP alternativo ainda exige Python instalado e não é recomendado para a migração definitiva. A desinstalação pelo EXE não exclui o diretório de dados.
@@ -19,3 +19,6 @@ O runtime EXE permanece estável; o ZIP atualiza os scripts, inclusive updater.p
 
 ## Homologação
 Testar instalação EXE em Windows sem Python, recuperação do banco anterior, update de 2.3.0 para 2.3.1, modo offline, backup externo com unidade conectada/desconectada. A compilação EXE ocorre no GitHub; não foi executada neste ambiente Linux.
+
+## V2.3.1
+Cabeçalho mostra somente versão; ações ao lado do Ferro. Falhas na instalação mostram motivo, versão mantida, opção de repetir, continuar e abrir log. Falha de consulta inicial à rede permite uso offline. Instalações 2.2.x precisam migrar pelo EXE.

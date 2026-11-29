@@ -1,5 +1,5 @@
 """Atualizador local: somente releases do repositório configurado."""
-import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, zipfile
+import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, zipfile, traceback
 from pathlib import Path
 from urllib.request import Request, urlopen
 from datetime import datetime
@@ -31,7 +31,10 @@ def ver(s):
 def update(status=print, confirm=lambda tag: input(f"Nova versão {tag}. Instalar? [S/n] ").strip().lower() in ("", "s", "sim")):
  current=json.loads((ROOT/'version.json').read_text())['version']
  status('Verificando atualizações...')
- release=json.loads(get(f'https://api.github.com/repos/{REPO}/releases/latest',2_000_000))
+ try:
+  release=json.loads(get(f'https://api.github.com/repos/{REPO}/releases/latest',2_000_000))
+ except (OSError, TimeoutError) as e:
+  status('Consulta indisponível: '+str(e)+' | Iniciando offline.'); return False
  tag=release['tag_name']
  if release.get('draft') or release.get('prerelease') or ver(tag)<=ver(current):
   status('Nenhuma atualização disponível.'); return False
@@ -85,15 +88,15 @@ def graphical_main():
   try: msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
   except OSError: lock.close(); return
  recover()
- root=tk.Tk(); root.title('Controle de bois | Inicialização'); root.geometry('570x370'); root.resizable(False,False); root.configure(bg='#f4f4f4')
+ root=tk.Tk(); root.title('Controle de bois | Inicialização'); root.geometry('650x440'); root.resizable(False,False); root.configure(bg='#f4f4f4')
  root.option_add('*Font', ('Segoe UI',11))
  tk.Label(root,text='Controle de bois',bg='#161616',fg='white',font=('Segoe UI',16,'bold'),anchor='w',padx=22,pady=16).pack(fill='x')
  frame=tk.Frame(root,bg='#f4f4f4',padx=24,pady=18); frame.pack(fill='both',expand=True)
  version=tk.StringVar(value='Versão instalada: '+json.loads((ROOT/'version.json').read_text())['version'])
  tk.Label(frame,textvariable=version,bg='#f4f4f4',fg='#525252',anchor='w').pack(fill='x')
- title=tk.StringVar(value='Verificando atualizações...'); tk.Label(frame,textvariable=title,bg='#f4f4f4',fg='#161616',font=('Segoe UI',15,'bold'),anchor='w',wraplength=515,justify='left').pack(fill='x',pady=(16,10))
+ title=tk.StringVar(value='Verificando atualizações...'); tk.Label(frame,textvariable=title,bg='#f4f4f4',fg='#161616',font=('Segoe UI',15,'bold'),anchor='w',wraplength=590,justify='left').pack(fill='x',pady=(16,10))
  bar=ttk.Progressbar(frame,mode='indeterminate'); bar.pack(fill='x'); bar.start(12)
- detail=tk.StringVar(value='Se estiver sem internet, o sistema abrirá normalmente.'); tk.Label(frame,textvariable=detail,bg='#f4f4f4',fg='#525252',wraplength=515,justify='left',anchor='w').pack(fill='x',pady=12)
+ detail=tk.StringVar(value='Se estiver sem internet, o sistema abrirá normalmente.'); tk.Label(frame,textvariable=detail,bg='#f4f4f4',fg='#525252',wraplength=590,justify='left',anchor='w').pack(fill='x',pady=12)
  buttons=tk.Frame(frame,bg='#f4f4f4'); buttons.pack(fill='x',side='bottom')
  events=queue.Queue(); decision=queue.Queue(); proc=None; busy=True; log=None
  data=Path(os.environ.get('BOVIMAX_DATA',str(ROOT.parent/'data'))); data.mkdir(parents=True,exist_ok=True)
@@ -107,9 +110,23 @@ def graphical_main():
   if settings()['auto_update']: return True
   events.put(('confirm',tag)); return decision.get()
  def worker():
-  try: update(status,confirm)
-  except Exception as e: status('Atualização indisponível.'); record(str(e))
-  events.put(('start',None))
+  try:
+   changed=update(status,confirm)
+  except Exception as e:
+   record(traceback.format_exc()); events.put(('update_error',str(e))); return
+  events.put(('start',changed))
+ def show_log():
+  path=data/'launcher.log'
+  try:
+   if os.name=='nt': os.startfile(str(path))
+   else:
+    window=tk.Toplevel(root); window.title('Log de atualização'); view=tk.Text(window,wrap='word'); view.pack(fill='both',expand=True); view.insert('1.0',path.read_text(encoding='utf-8',errors='replace')); view.config(state='disabled')
+  except Exception as e: messagebox.showerror('Log',str(e),parent=root)
+ def retry():
+  nonlocal busy
+  busy=True; retrybtn.pack_forget(); continuebtn.pack_forget(); close.config(state='disabled'); bar.config(mode='indeterminate'); bar.start(12); title.set('Verificando atualizações...'); detail.set('Consultando o GitHub.'); threading.Thread(target=worker,daemon=True).start()
+ def continue_old():
+  retrybtn.pack_forget(); continuebtn.pack_forget(); events.put(('start',False))
  def stop():
   nonlocal busy
   if busy: return
@@ -128,7 +145,12 @@ def graphical_main():
     if kind=='status': title.set(value)
     elif kind=='confirm':
      bar.stop(); answer=messagebox.askyesno('Atualização disponível',f'Nova versão {value} disponível.\n\nInstalar agora? Seus dados serão preservados.',parent=root); decision.put(answer); bar.start(12)
+    elif kind=='update_error':
+     bar.stop(); bar.config(mode='determinate',value=0); current=json.loads((ROOT/'version.json').read_text())['version']; version.set('Versão instalada: '+current); title.set('Não foi possível atualizar'); detail.set('Motivo: '+value[:260]+'\nA versão '+current+' permanece instalada. Você pode tentar novamente ou continuar sem atualizar.'); record('Versão mantida: '+current); retrybtn.pack(side='left',padx=4); continuebtn.pack(side='left',padx=4); close.config(state='normal'); busy=False
     elif kind=='start':
+     busy=True; close.config(state='disabled'); retrybtn.pack_forget(); continuebtn.pack_forget()
+     if value:
+      bar.stop(); bar.config(mode='determinate',value=100); messagebox.showinfo('Atualização concluída','Nova versão instalada: '+json.loads((ROOT/'version.json').read_text())['version'],parent=root)
      version.set('Versão instalada: '+json.loads((ROOT/'version.json').read_text())['version']); title.set('Iniciando o sistema...')
      try:
       log=(data/'server.log').open('ab'); proc=subprocess.Popen(worker_command(ROOT/'server.py','--no-browser'),stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)); root.after(200,lambda: ready(0))
@@ -155,8 +177,11 @@ def graphical_main():
   if not ok:
    if attempt>=100: failed('Tempo limite de inicialização.'); return
    root.after(200,lambda:ready(attempt+1)); return
-  busy=False; bar.stop(); title.set('Sistema em execução'); detail.set('O navegador pode ser fechado sem encerrar o servidor. Use Configurações para buscar e instalar atualizações.'); close.config(state='normal'); openbtn.config(state='normal'); webbrowser.open('http://127.0.0.1:8765'); root.iconify()
+  busy=False; bar.stop(); bar.config(mode='determinate',maximum=100,value=100); title.set('Sistema em execução'); detail.set('O navegador pode ser fechado sem encerrar o servidor. Use Configurações para buscar e instalar atualizações.'); close.config(state='normal'); openbtn.config(state='normal'); webbrowser.open('http://127.0.0.1:8765'); root.iconify()
  openbtn=tk.Button(buttons,text='Abrir sistema',bg='#0f62fe',fg='white',relief='flat',padx=15,pady=8,state='disabled',command=lambda:webbrowser.open('http://127.0.0.1:8765')); openbtn.pack(side='left')
  close=tk.Button(buttons,text='Encerrar sistema',bg='#393939',fg='white',relief='flat',padx=15,pady=8,state='disabled',command=stop); close.pack(side='right')
+ retrybtn=tk.Button(buttons,text='Tentar novamente',bg='#0f62fe',fg='white',command=retry)
+ continuebtn=tk.Button(buttons,text='Continuar sem atualizar',command=continue_old)
+ tk.Button(buttons,text='Ver log',command=show_log).pack(side='left',padx=4)
  root.protocol('WM_DELETE_WINDOW',stop); root.after(100,poll); threading.Thread(target=worker,daemon=True).start(); root.mainloop()
 if __name__=='__main__': graphical_main()
