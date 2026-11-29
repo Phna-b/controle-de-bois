@@ -2,6 +2,10 @@ name: Publicar atualização
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+concurrency:
+  group: controle-de-bois-release
+  cancel-in-progress: false
 permissions:
   contents: write
 jobs:
@@ -9,9 +13,35 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Validar versão e definir tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -cne 'refs/heads/main') { throw 'Execute Run workflow na branch main.' }
+          $version = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'version.json deve conter uma versão X.Y.Z.' }
+          $tag = "v$version"
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_NAME -cne $tag) { throw "Tag diferente de version.json. Esperada: $tag" }
+          $tags = @(git tag --list)
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao consultar tags.' }
+          $conflicts = @($tags | Where-Object { $_ -ieq $tag -and $_ -cne $tag })
+          if ($conflicts.Count -gt 0) { throw "Existe uma tag com capitalização diferente: $conflicts" }
+          if ($tags -ccontains $tag) {
+            $target = git rev-parse "refs/tags/$tag^{commit}"
+            if ($LASTEXITCODE -ne 0 -or $target -ne $env:GITHUB_SHA) { throw "Tag $tag já aponta para outro commit. Aumente a versão em version.json." }
+          }
+          $published = gh release list --limit 100 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao consultar Releases.' }
+          if (@($published) -ccontains $tag) { throw "Release $tag já existe. Aumente a versão em version.json." }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Publicando $tag do commit $env:GITHUB_SHA"
       - run: python prepare.py
       - run: python package_release.py
       - run: python -m pip install pyinstaller==6.12.0
@@ -26,4 +56,6 @@ jobs:
       - shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME controle-de-bois-update.zip controle-de-bois-instalador.zip release/controle-de-bois-setup.exe --generate-notes --verify-tag
+        run: |
+          gh release create $env:RELEASE_TAG controle-de-bois-update.zip controle-de-bois-instalador.zip release/controle-de-bois-setup.exe --target $env:GITHUB_SHA --generate-notes --title "Controle de bois $env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
