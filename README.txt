@@ -1,15 +1,21 @@
-Controle de bois V2.1 — Windows 10/11
+# Controle de bois 2.3.0
 
-1. Instale Python 3 (3.10 ou superior) de https://www.python.org/downloads/windows/ com o launcher py.
-2. Extraia o ZIP. Execute Instalar.cmd. O instalador copia o aplicativo para %LOCALAPPDATA%\BoviMax\app e cria um atalho na área de trabalho.
-3. Na primeira instalação, com internet, o preparador baixa Carbon Components oficial v10.58.15 e SheetJS 0.20.3, salvando tudo localmente. Caso falhe, execute Preparar_dependencias.cmd na pasta app quando houver internet. O sistema funciona com o CSS anterior e importação CSV/JSON mesmo sem essas dependências. Carbon v10 é legado; não se trata de componentes React v11.
-4. Abra o atalho Controle de bois. O servidor abre http://127.0.0.1:8765. Mantenha a janela do servidor aberta enquanto usa. Para encerrar, Ctrl+C nessa janela. Não exponha a porta na rede.
-5. Para migrar da V1.2, exporte JSON na versão antiga e use Importação e backup > Restaurar backup JSON na nova. Confira totais e campos. Não migra automaticamente o armazenamento do navegador.
+Repositório: Phna-b/controle-de-bois. Nunca publique dados reais.
 
-DADOS: %LOCALAPPDATA%\BoviMax\data\bovimax.sqlite3
-BACKUPS: %LOCALAPPDATA%\BoviMax\data\backups
-Cópias SQLite consistentes antes de cada gravação; retenção das últimas 60, incluindo manuais. Restauração pela interface. Copie periodicamente a pasta data para outro disco; backup no mesmo disco não protege de falha física. O arquivo principal inclui a alteração mais recente; a cópia automática anterior não a inclui. Exportação JSON e CSV continua disponível.
+## Publicação
+Copie o conteúdo deste projeto para o repositório, incluindo `.github`, substituindo arquivos anteriores. Commit, push e tag `v2.3.0`. A release será criada pelo GitHub Actions após gerar os recursos Carbon V10/SheetJS, ZIPs e instalador Windows EXE com Python/Tkinter incorporados (PyInstaller + Inno Setup). Não crie a release manualmente antes do workflow.
 
-Arquitetura: servidor Python padrão + SQLite, interface HTML/JS reaproveitada, classes Carbon oficiais aplicadas a tabelas, botões, campos, tiles e tags quando CSS instalado. Layout e diálogos próprios. Banco relacional com chaves estrangeiras e payload JSON para compatibilidade de campos; gravação transacional por snapshot, controle de revisão entre janelas. Uso individual local, não multiusuário nem autenticação corporativa. Sem dependências externas durante execução normal. Excel exige preparação inicial.
+## Migração da V2.2.2
+Encerre o servidor e a janela anterior, exporte um JSON por precaução e execute `controle-de-bois-setup.exe` da release. A instalação é por usuário, sem exigir Python ou administrador. O atualizador antigo rejeita o novo formato de ZIP: esta instalação manual é necessária uma vez. O banco existente em `%LOCALAPPDATA%\BoviMax\data` não é substituído. O ZIP alternativo ainda exige Python instalado e não é recomendado para a migração definitiva. A desinstalação pelo EXE não exclui o diretório de dados.
 
-Testes: sintaxe Python/JS e persistência/regras básicas em ambiente Linux; instalação Windows e aparência com CSS oficial não verificadas neste ambiente. Base inicial vazia. Não inclui dados reais do rebanho. Não inclui Python nem bibliotecas baixadas, devido a bloqueio de rede no ambiente de geração.
+## Uso
+O atalho inicia a janela gráfica. A consulta à release estável acontece na inicialização; se offline, continua normalmente. Configurações > Buscar atualizações consulta a disponibilidade; Instalar atualização / reiniciar solicita reinício ao inicializador, que fecha o servidor e faz nova consulta. Salve alterações antes do reinício. Por padrão pede confirmação; habilite instalação automática se desejar. O servidor fica acessível somente em 127.0.0.1:8765.
+
+## Backup
+Configurações > Preferências locais: informe uma pasta absoluta existente, fora do diretório de instalação (ex. E:\Backups). É criada a subpasta Controle-de-bois-backups. A cópia externa é gerada ao iniciar, antes das alterações e, quando configurada, após gravações de cadastro. Se o destino estiver indisponível, a cópia local continua; consulte o estado da última cópia. O destino externo não tem exclusão automática; monitore espaço livre. Local: últimas 60 versões. Não é uma sincronização do banco em tempo real.
+
+## Atualizações futuras
+O runtime EXE permanece estável; o ZIP atualiza os scripts, inclusive updater.py e local_settings.py. A nova lógica do atualizador é carregada na próxima abertura. Mantenha a lista FILES e as dependências do runtime compatíveis. Mudanças no runtime Python/PyInstaller ou na lista de arquivos exigem novo instalador ou mecanismo de compatibilidade específico. O SHA-256 do GitHub é obrigatório; não há assinatura independente. Há cópia prévia do SQLite e rollback de arquivos com journal persistente (não equivale a garantia contra falhas de disco/energia). O teste antes da instalação usa base temporária; não há migrações de schema nesta versão. Não publique mudanças incompatíveis de banco.
+
+## Homologação
+Testar instalação EXE em Windows sem Python, recuperação do banco anterior, update de 2.3.0 para 2.3.1, modo offline, backup externo com unidade conectada/desconectada. A compilação EXE ocorre no GitHub; não foi executada neste ambiente Linux.

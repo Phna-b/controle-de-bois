@@ -5,7 +5,21 @@ from urllib.request import Request, urlopen
 from datetime import datetime
 ROOT=Path(__file__).resolve().parent
 REPO='Phna-b/controle-de-bois'
-FILES=('index.html','server.py','prepare.py','version.json','vendor/carbon.css','vendor/xlsx.js','vendor/CARBON-LICENSE.txt')
+from local_settings import DATA, settings, snapshot, atomic_json
+FILES=('updater.py','local_settings.py','index.html','server.py','prepare.py','version.json','vendor/carbon.css','vendor/xlsx.js','vendor/CARBON-LICENSE.txt')
+def worker_command(path,*args):
+ if getattr(sys,'frozen',False): return [sys.executable,'--worker',str(path),*args]
+ return [sys.executable,str(path),*args]
+def recover():
+ journal=ROOT.parent/'update-rollback'; marker=journal/'manifest.json'
+ if not marker.exists(): return
+ files=json.loads(marker.read_text(encoding='utf-8'))
+ for name,existed in files.items():
+  dest=ROOT/name
+  if existed:
+   dest.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(journal/'old'/name,dest)
+  else: dest.unlink(missing_ok=True)
+ marker.unlink(); shutil.rmtree(journal,ignore_errors=True)
 def get(url,limit):
  with urlopen(Request(url,headers={'User-Agent':'Controle-de-bois-updater'}),timeout=6) as r:
   b=r.read(limit+1)
@@ -37,27 +51,26 @@ def update(status=print, confirm=lambda tag: input(f"Nova versão {tag}. Instala
    for name in FILES:
     p=stage/name; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(z.read(name))
   if ver(json.loads((stage/'version.json').read_text())['version'])!=ver(tag): raise ValueError('Versão divergente')
+  for name in ('updater.py','local_settings.py','server.py'): compile((stage/name).read_bytes(),name,'exec')
   status('Testando a nova versão...')
   env=dict(os.environ,BOVIMAX_DATA=str(t/'testdata'))
-  subprocess.run([sys.executable,str(stage/'server.py'),'--test'],env=env,check=True,timeout=30,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+  subprocess.run(worker_command(stage/'server.py','--test'),env=env,check=True,timeout=30,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
   status('Protegendo o banco de dados...')
-  data=Path(os.environ.get('BOVIMAX_DATA',str(ROOT.parent/'data'))); db=data/'bovimax.sqlite3'
-  if db.exists():
-   back=data/'backups'; back.mkdir(exist_ok=True); dest=back/('bovimax-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.sqlite3')
-   with sqlite3.connect(db) as src, sqlite3.connect(dest) as dst: src.backup(dst)
+  if (DATA/'bovimax.sqlite3').exists(): snapshot(DATA/'bovimax.sqlite3')
   status('Instalando atualização...')
-  changed=[]
+  journal=ROOT.parent/'update-rollback'; shutil.rmtree(journal,ignore_errors=True); journal.mkdir()
+  manifest={}
+  for name in FILES:
+   p=ROOT/name; q=journal/'old'/name; manifest[name]=p.exists()
+   if p.exists(): q.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(p,q)
+  atomic_json(journal/'manifest.json',manifest)
   try:
    for name in FILES:
-    p=ROOT/name; q=old/name; q.parent.mkdir(parents=True,exist_ok=True)
-    if p.exists(): shutil.copy2(p,q)
-    p.parent.mkdir(parents=True,exist_ok=True); changed.append(name); os.replace(stage/name,p)
+    p=ROOT/name; p.parent.mkdir(parents=True,exist_ok=True); os.replace(stage/name,p)
   except Exception:
-   for name in reversed(changed):
-    p=ROOT/name; q=old/name
-    if q.exists(): os.replace(q,p)
-    else: p.unlink(missing_ok=True)
-   raise
+   recover(); raise
+  # Commit marker removed only after all replacements succeeded.
+  (journal/'manifest.json').unlink(); shutil.rmtree(journal,ignore_errors=True)
  status('Atualização instalada.'); return True
 def graphical_main():
  import socket, tkinter as tk, queue, threading, webbrowser
@@ -71,6 +84,7 @@ def graphical_main():
   lock.seek(0); lock.write(b'0'); lock.flush(); lock.seek(0)
   try: msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
   except OSError: lock.close(); return
+ recover()
  root=tk.Tk(); root.title('Controle de bois | Inicialização'); root.geometry('570x370'); root.resizable(False,False); root.configure(bg='#f4f4f4')
  root.option_add('*Font', ('Segoe UI',11))
  tk.Label(root,text='Controle de bois',bg='#161616',fg='white',font=('Segoe UI',16,'bold'),anchor='w',padx=22,pady=16).pack(fill='x')
@@ -83,12 +97,15 @@ def graphical_main():
  buttons=tk.Frame(frame,bg='#f4f4f4'); buttons.pack(fill='x',side='bottom')
  events=queue.Queue(); decision=queue.Queue(); proc=None; busy=True; log=None
  data=Path(os.environ.get('BOVIMAX_DATA',str(ROOT.parent/'data'))); data.mkdir(parents=True,exist_ok=True)
+ (DATA/'update_request.json').unlink(missing_ok=True)
  def record(msg):
   try:
    with (data/'launcher.log').open('a',encoding='utf-8') as f: f.write(datetime.now().isoformat()+' '+msg+'\n')
   except OSError: pass
  def status(msg): record(msg); events.put(('status',msg))
- def confirm(tag): events.put(('confirm',tag)); return decision.get()
+ def confirm(tag):
+  if settings()['auto_update']: return True
+  events.put(('confirm',tag)); return decision.get()
  def worker():
   try: update(status,confirm)
   except Exception as e: status('Atualização indisponível.'); record(str(e))
@@ -114,9 +131,18 @@ def graphical_main():
     elif kind=='start':
      version.set('Versão instalada: '+json.loads((ROOT/'version.json').read_text())['version']); title.set('Iniciando o sistema...')
      try:
-      log=(data/'server.log').open('ab'); proc=subprocess.Popen([sys.executable,str(ROOT/'server.py'),'--no-browser'],stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)); root.after(200,lambda: ready(0))
+      log=(data/'server.log').open('ab'); proc=subprocess.Popen(worker_command(ROOT/'server.py','--no-browser'),stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)); root.after(200,lambda: ready(0))
      except Exception as e: failed(str(e))
   except queue.Empty: pass
+  if not busy and proc is not None and proc.poll() is None and (DATA/'update_request.json').exists():
+   (DATA/'update_request.json').unlink(missing_ok=True)
+   proc.terminate()
+   try: proc.wait(timeout=8)
+   except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+   if log: log.close()
+   lock.close(); root.destroy()
+   cmd=[sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(ROOT/'updater.py')]
+   subprocess.Popen(cmd,env=dict(os.environ,PYINSTALLER_RESET_ENVIRONMENT='1'),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)); return
   root.after(100,poll)
  def failed(msg):
   nonlocal busy
@@ -129,7 +155,7 @@ def graphical_main():
   if not ok:
    if attempt>=100: failed('Tempo limite de inicialização.'); return
    root.after(200,lambda:ready(attempt+1)); return
-  busy=False; bar.stop(); title.set('Sistema em execução'); detail.set('O navegador pode ser fechado sem encerrar o servidor. Para atualizar novamente, encerre por esta janela e reabra o atalho.'); close.config(state='normal'); openbtn.config(state='normal'); webbrowser.open('http://127.0.0.1:8765'); root.iconify()
+  busy=False; bar.stop(); title.set('Sistema em execução'); detail.set('O navegador pode ser fechado sem encerrar o servidor. Use Configurações para buscar e instalar atualizações.'); close.config(state='normal'); openbtn.config(state='normal'); webbrowser.open('http://127.0.0.1:8765'); root.iconify()
  openbtn=tk.Button(buttons,text='Abrir sistema',bg='#0f62fe',fg='white',relief='flat',padx=15,pady=8,state='disabled',command=lambda:webbrowser.open('http://127.0.0.1:8765')); openbtn.pack(side='left')
  close=tk.Button(buttons,text='Encerrar sistema',bg='#393939',fg='white',relief='flat',padx=15,pady=8,state='disabled',command=stop); close.pack(side='right')
  root.protocol('WM_DELETE_WINDOW',stop); root.after(100,poll); threading.Thread(target=worker,daemon=True).start(); root.mainloop()

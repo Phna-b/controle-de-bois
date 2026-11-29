@@ -7,3 +7,7 @@ data/
 backups/
 vendor/
 *.zip
+dist/
+build/
+release/
+*.spec
