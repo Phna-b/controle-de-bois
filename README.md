@@ -1,4 +1,4 @@
-# Controle de bois 2.2.1
+# Controle de bois 2.2.2
 
 Repositório: Phna-b/controle-de-bois. Código apenas; nunca envie dados reais.
 
@@ -19,3 +19,6 @@ Em Actions acompanhe a compilação; em Releases baixe controle-de-bois-instalad
 
 ## 2.2.1
 Versão no cabeçalho e consulta manual em Configurações. O histórico registra consultas manuais e versões observadas ao iniciar o servidor, não todas as tentativas do atualizador legado. Para instalar uma atualização, encerre o servidor e reabra pelo atalho. Não há migração do banco.
+
+## 2.2.2 — Inicializador gráfico
+Publique a tag v2.2.2. Para substituir o inicializador legado, encerre o servidor e instale uma vez o ZIP de instalação publicado em Releases (Instalar.cmd). O atualizador antigo aceita o ZIP de atualização, mas não substitui updater.py nem o atalho. O instalador novo aponta diretamente para pythonw.exe; a interface usa Tkinter, exige Python com Tcl/Tk. A janela mostra etapas, pede confirmação e minimiza após abrir o navegador. Para encerrar, restaure a janela e clique Encerrar sistema. Logs em data/launcher.log e data/server.log. Nenhuma alteração de esquema. A atualização remota continua com a mesma lista de arquivos; mudanças futuras no inicializador ainda exigem reinstalação. SHA-256 não substitui assinatura independente.

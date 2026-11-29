@@ -14,16 +14,20 @@ def get(url,limit):
 def ver(s):
  if not re.fullmatch(r'v?\d+\.\d+\.\d+',s): raise ValueError('Versão inválida')
  return tuple(map(int,s.lstrip('v').split('.')))
-def update():
+def update(status=print, confirm=lambda tag: input(f"Nova versão {tag}. Instalar? [S/n] ").strip().lower() in ("", "s", "sim")):
  current=json.loads((ROOT/'version.json').read_text())['version']
- print('Verificando atualizações...',flush=True)
+ status('Verificando atualizações...')
  release=json.loads(get(f'https://api.github.com/repos/{REPO}/releases/latest',2_000_000))
  tag=release['tag_name']
- if release.get('draft') or release.get('prerelease') or ver(tag)<=ver(current): return
+ if release.get('draft') or release.get('prerelease') or ver(tag)<=ver(current):
+  status('Nenhuma atualização disponível.'); return False
  assets={a['name']:a for a in release['assets']}; a=assets['controle-de-bois-update.zip']; prefix=f'https://github.com/{REPO}/releases/download/{tag}/'
  if a['browser_download_url']!=prefix+'controle-de-bois-update.zip': raise ValueError('Origem inválida')
- if input(f'Nova versão {tag}. Instalar? [S/n] ').strip().lower() not in ('','s','sim'): return
+ if not confirm(tag):
+  status('Atualização adiada.'); return False
+ status('Baixando a nova versão...')
  raw=get(a['browser_download_url'],50_000_000)
+ status('Validando integridade do pacote...')
  digest=a.get('digest') or ''
  if not digest.startswith('sha256:') or hashlib.sha256(raw).hexdigest()!=digest[7:]: raise ValueError('Digest ausente ou inválido')
  with tempfile.TemporaryDirectory(dir=ROOT.parent) as tmp:
@@ -33,12 +37,15 @@ def update():
    for name in FILES:
     p=stage/name; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(z.read(name))
   if ver(json.loads((stage/'version.json').read_text())['version'])!=ver(tag): raise ValueError('Versão divergente')
+  status('Testando a nova versão...')
   env=dict(os.environ,BOVIMAX_DATA=str(t/'testdata'))
-  subprocess.run([sys.executable,str(stage/'server.py'),'--test'],env=env,check=True,timeout=30,stdout=subprocess.DEVNULL)
+  subprocess.run([sys.executable,str(stage/'server.py'),'--test'],env=env,check=True,timeout=30,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+  status('Protegendo o banco de dados...')
   data=Path(os.environ.get('BOVIMAX_DATA',str(ROOT.parent/'data'))); db=data/'bovimax.sqlite3'
   if db.exists():
    back=data/'backups'; back.mkdir(exist_ok=True); dest=back/('bovimax-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.sqlite3')
    with sqlite3.connect(db) as src, sqlite3.connect(dest) as dst: src.backup(dst)
+  status('Instalando atualização...')
   changed=[]
   try:
    for name in FILES:
@@ -51,19 +58,79 @@ def update():
     if q.exists(): os.replace(q,p)
     else: p.unlink(missing_ok=True)
    raise
- print('Atualização instalada.',flush=True)
-if __name__=='__main__':
- import socket
- # Não alterar arquivos se o servidor estiver em execução.
- with socket.socket() as s:
-  if s.connect_ex(('127.0.0.1',8765))==0:
-   import webbrowser; webbrowser.open('http://127.0.0.1:8765'); sys.exit(0)
+ status('Atualização instalada.'); return True
+def graphical_main():
+ import socket, tkinter as tk, queue, threading, webbrowser
+ from tkinter import ttk, messagebox
+ with socket.socket() as sock:
+  if sock.connect_ex(('127.0.0.1',8765))==0:
+   webbrowser.open('http://127.0.0.1:8765'); return
  lock=open(ROOT.parent/'launch.lock','a+b')
  if os.name=='nt':
   import msvcrt
   lock.seek(0); lock.write(b'0'); lock.flush(); lock.seek(0)
   try: msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
-  except OSError: sys.exit('Aplicação já iniciando.')
- try: update()
- except Exception as e: print('Atualização indisponível; continuando offline:',e,flush=True)
- subprocess.call([sys.executable,str(ROOT/'server.py')])
+  except OSError: lock.close(); return
+ root=tk.Tk(); root.title('Controle de bois | Inicialização'); root.geometry('570x370'); root.resizable(False,False); root.configure(bg='#f4f4f4')
+ root.option_add('*Font', ('Segoe UI',11))
+ tk.Label(root,text='Controle de bois',bg='#161616',fg='white',font=('Segoe UI',16,'bold'),anchor='w',padx=22,pady=16).pack(fill='x')
+ frame=tk.Frame(root,bg='#f4f4f4',padx=24,pady=18); frame.pack(fill='both',expand=True)
+ version=tk.StringVar(value='Versão instalada: '+json.loads((ROOT/'version.json').read_text())['version'])
+ tk.Label(frame,textvariable=version,bg='#f4f4f4',fg='#525252',anchor='w').pack(fill='x')
+ title=tk.StringVar(value='Verificando atualizações...'); tk.Label(frame,textvariable=title,bg='#f4f4f4',fg='#161616',font=('Segoe UI',15,'bold'),anchor='w',wraplength=515,justify='left').pack(fill='x',pady=(16,10))
+ bar=ttk.Progressbar(frame,mode='indeterminate'); bar.pack(fill='x'); bar.start(12)
+ detail=tk.StringVar(value='Se estiver sem internet, o sistema abrirá normalmente.'); tk.Label(frame,textvariable=detail,bg='#f4f4f4',fg='#525252',wraplength=515,justify='left',anchor='w').pack(fill='x',pady=12)
+ buttons=tk.Frame(frame,bg='#f4f4f4'); buttons.pack(fill='x',side='bottom')
+ events=queue.Queue(); decision=queue.Queue(); proc=None; busy=True; log=None
+ data=Path(os.environ.get('BOVIMAX_DATA',str(ROOT.parent/'data'))); data.mkdir(parents=True,exist_ok=True)
+ def record(msg):
+  try:
+   with (data/'launcher.log').open('a',encoding='utf-8') as f: f.write(datetime.now().isoformat()+' '+msg+'\n')
+  except OSError: pass
+ def status(msg): record(msg); events.put(('status',msg))
+ def confirm(tag): events.put(('confirm',tag)); return decision.get()
+ def worker():
+  try: update(status,confirm)
+  except Exception as e: status('Atualização indisponível.'); record(str(e))
+  events.put(('start',None))
+ def stop():
+  nonlocal busy
+  if busy: return
+  if proc is not None and proc.poll() is None:
+   if not messagebox.askyesno('Encerrar','Encerrar o servidor local? Salve suas alterações no navegador antes.',parent=root): return
+   proc.terminate()
+   try: proc.wait(timeout=8)
+   except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+  if log: log.close()
+  lock.close(); root.destroy()
+ def poll():
+  nonlocal proc,busy,log
+  try:
+   while True:
+    kind,value=events.get_nowait()
+    if kind=='status': title.set(value)
+    elif kind=='confirm':
+     bar.stop(); answer=messagebox.askyesno('Atualização disponível',f'Nova versão {value} disponível.\n\nInstalar agora? Seus dados serão preservados.',parent=root); decision.put(answer); bar.start(12)
+    elif kind=='start':
+     version.set('Versão instalada: '+json.loads((ROOT/'version.json').read_text())['version']); title.set('Iniciando o sistema...')
+     try:
+      log=(data/'server.log').open('ab'); proc=subprocess.Popen([sys.executable,str(ROOT/'server.py'),'--no-browser'],stdout=log,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)); root.after(200,lambda: ready(0))
+     except Exception as e: failed(str(e))
+  except queue.Empty: pass
+  root.after(100,poll)
+ def failed(msg):
+  nonlocal busy
+  busy=False; bar.stop(); title.set('Não foi possível iniciar'); detail.set(msg+' | Consulte server.log.'); close.config(state='normal')
+ def ready(attempt):
+  nonlocal busy
+  if proc.poll() is not None: failed('O servidor foi encerrado.'); return
+  with socket.socket() as sock:
+   ok=sock.connect_ex(('127.0.0.1',8765))==0
+  if not ok:
+   if attempt>=100: failed('Tempo limite de inicialização.'); return
+   root.after(200,lambda:ready(attempt+1)); return
+  busy=False; bar.stop(); title.set('Sistema em execução'); detail.set('O navegador pode ser fechado sem encerrar o servidor. Para atualizar novamente, encerre por esta janela e reabra o atalho.'); close.config(state='normal'); openbtn.config(state='normal'); webbrowser.open('http://127.0.0.1:8765'); root.iconify()
+ openbtn=tk.Button(buttons,text='Abrir sistema',bg='#0f62fe',fg='white',relief='flat',padx=15,pady=8,state='disabled',command=lambda:webbrowser.open('http://127.0.0.1:8765')); openbtn.pack(side='left')
+ close=tk.Button(buttons,text='Encerrar sistema',bg='#393939',fg='white',relief='flat',padx=15,pady=8,state='disabled',command=stop); close.pack(side='right')
+ root.protocol('WM_DELETE_WINDOW',stop); root.after(100,poll); threading.Thread(target=worker,daemon=True).start(); root.mainloop()
+if __name__=='__main__': graphical_main()
