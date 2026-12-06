@@ -98,6 +98,99 @@ def write(d,rev,importing=False):
   newids={a['id'] for a in d['animals']}
   for a in old['animals']:
    if a['id'] not in newids and (a['status']!='Vivo' or len(a.get('statusHistory',[]))>1 or any(r.get('ferro')==a['ferro'] for k in KEYS[1:] for r in old[k])): raise ValueError('Boi possui histórico')
+ # Preserve server-owned audit and validate new financial data before committing.
+ if not importing:
+  for a in d['animals']:
+   p=previous.get(a['id'])
+   audit=list(p.get('audit',[])) if p else []
+   if p:
+    for field in sorted(set(p)|set(a)):
+     if field in ('audit','statusHistory','id'): continue
+     if p.get(field)!=a.get(field):
+      audit.append(dict(date=datetime.now(timezone.utc).isoformat(),field=field,before=p.get(field),after=a.get(field)))
+   else: audit.append(dict(date=datetime.now(timezone.utc).isoformat(),field='Cadastro',before='',after=a['ferro']))
+   a['audit']=audit
+ c=d['config']; costs=c.get('costs',[])
+ if not isinstance(costs,list): raise ValueError('Custos inválidos')
+ animal_ids={a['id'] for a in d['animals']}; cost_ids=set()
+ for r in costs:
+  if not isinstance(r,dict) or r.get('animalId') not in animal_ids or not valid_date(r.get('date')) or type(r.get('cents')) is not int or r['cents']<0 or not r.get('id') or r['id'] in cost_ids: raise ValueError('Custo inválido ou sem boi')
+  cost_ids.add(r['id'])
+ # Explicit sale-lot allocations must never duplicate or change recorded revenue.
+ allocations=c.get('saleAllocations',[])
+ if not isinstance(allocations,list): raise ValueError('Rateios de receita inválidos')
+ sale_by_id={r['id']:r for r in d['sales']}; seen=set(); groups={}
+ for x in allocations:
+  if not isinstance(x,dict) or x.get('animalId') not in animal_ids or x.get('saleId') not in sale_by_id or type(x.get('cents')) is not int or x['cents']<0: raise ValueError('Rateio de receita inválido')
+  k=(x['saleId'],x['animalId'])
+  if k in seen: raise ValueError('Boi duplicado no rateio de receita')
+  seen.add(k); groups.setdefault(x['saleId'],[]).append(x)
+ for sid,rows in groups.items():
+  sale=sale_by_id[sid]; amount=float(sale.get('value') or 0); qty=float(sale.get('qty') or 0)
+  if sale.get('ferro') or sum(x['cents'] for x in rows)!=int(amount*100+0.5) or qty>0 and qty!=len(rows): raise ValueError('Rateio incompatível com valor/quantidade da venda. Remova o rateio antes de alterar a venda.')
+ for a in d['animals']:
+  if a.get('purchaseValue') not in (None,''):
+   v=float(a['purchaseValue'])
+   if not 0<=v<1e12: raise ValueError('Valor de aquisição inválido')
+  if a.get('estimateKgPrice') not in (None,'') and not 0<=float(a['estimateKgPrice'])<1e9: raise ValueError('Preço estimado inválido')
+ if not importing:
+  domains=c.get('domains',{}); farms=c.get('farmRecords',[]); locations=c.get('locationRecords',[])
+  if not isinstance(domains,dict) or not isinstance(farms,list) or not isinstance(locations,list): raise ValueError('Cadastro auxiliar inválido')
+  for k,rows in domains.items():
+   if not isinstance(rows,list) or any(not isinstance(x,dict) or not isinstance(x.get('value'),str) or not x['value'].strip() or type(x.get('active')) is not bool for x in rows): raise ValueError('Domínio inválido: '+k)
+   if len({x['value'].casefold() for x in rows})!=len(rows): raise ValueError('Valor duplicado no domínio '+k)
+  if 'STATUSBOI' in domains and {x['value'] for x in domains['STATUSBOI'] if x['active']}!={'Vivo','Vendido','Abatido','Morto'}: raise ValueError('Domínio STATUSBOI protegido')
+  farmnames=set(); locationnames=set()
+  for x in farms:
+   if not isinstance(x,dict) or not x.get('name') or x['name'] in farmnames or type(x.get('active')) is not bool: raise ValueError('Fazenda inválida ou duplicada')
+   farmnames.add(x['name'])
+  for x in locations:
+   if not isinstance(x,dict) or not x.get('name') or x.get('farm') and x['farm'] not in farmnames or type(x.get('active')) is not bool: raise ValueError('Localização inválida')
+   k=(x.get('farm',''),x['name'])
+   if k in locationnames: raise ValueError('Localização duplicada na fazenda')
+   locationnames.add(k)
+  for x in locations:
+   parent=x.get('parent'); visited={x['name']}
+   while parent:
+    if parent in visited: raise ValueError('Hierarquia circular de localizações')
+    visited.add(parent); p=next((r for r in locations if r.get('farm','')==x.get('farm','') and r['name']==parent),None)
+    if p is None: raise ValueError('Localização superior inválida')
+    parent=p.get('parent')
+  def active(k,v): return any(x.get('value')==v and x.get('active') is True for x in domains.get(k,[]))
+  def check_domain(k,v,oldv):
+   if v and v!=oldv and k in domains and not active(k,v): raise ValueError('Valor fora do domínio '+k+': '+str(v))
+  for a in d['animals']:
+   p=previous.get(a['id'],{})
+   check_domain('RACABOI',a.get('breed'),p.get('breed')); check_domain('SEXO',a.get('sex'),p.get('sex'))
+   if p.get('status')=='Vivo' and a['status']=='Morto' and 'MOTIVOOBITO' in domains:
+    if not active('MOTIVOOBITO',a['statusHistory'][-1].get('cause')): raise ValueError('Causa do óbito fora do domínio')
+   if a.get('farm') and a.get('farm')!=p.get('farm') and 'farmRecords' in c and not any(x.get('active') and x.get('name')==a['farm'] for x in farms): raise ValueError('Fazenda inválida')
+   if a.get('pasture') and (a.get('farm'),a.get('pasture'))!=(p.get('farm'),p.get('pasture')) and 'locationRecords' in c and not any(x.get('active') and (x.get('farm') or '')==(a.get('farm') or '') and x.get('name')==a['pasture'] for x in locations): raise ValueError('Localização inválida para a fazenda')
+  for k,dom in [('moves','TIPOMOVIMENTO'),('sales','TIPOVENDA')]:
+   prev={r['id']:r for r in old[k]}
+   for r in d[k]: check_domain(dom,r.get('type'),prev.get(r['id'],{}).get('type'))
+  prevcost={r['id']:r for r in old['config'].get('costs',[])}
+  for r in costs: check_domain('TIPOCUSTO',r.get('type'),prevcost.get(r['id'],{}).get('type'))
+ if not importing:
+  current_animals={a['id']:a for a in d['animals']}; old_ferro={a['ferro']:a['id'] for a in old['animals']}; new_ferro={a['ferro']:a['id'] for a in d['animals']}
+  now=datetime.now(timezone.utc).isoformat()
+  def describe(r,fields):
+   if r is None: return ''
+   return '; '.join(str(r.get(k,'')) for k in fields if r.get(k) not in (None,''))
+  def log_related(before,after,fields,label,resolve):
+   oldrows={r['id']:r for r in before}; newrows={r['id']:r for r in after}
+   for rid in oldrows.keys()|newrows.keys():
+    o=oldrows.get(rid); n=newrows.get(rid); oi=resolve(o,False) if o else None; ni=resolve(n,True) if n else None
+    if o and n and oi==ni and all(o.get(k)==n.get(k) for k in fields): continue
+    for aid in {oi,ni}-{None}:
+     if aid not in current_animals: continue
+     operation='Inclusão' if oi!=aid else 'Exclusão' if ni!=aid else 'Alteração'
+     current_animals[aid]['audit'].append(dict(date=now,field=label+' · '+operation,before=describe(o,fields) if oi==aid else '',after=describe(n,fields) if ni==aid else ''))
+  def resolve_ferro(r,new): return (new_ferro if new else old_ferro).get(r.get('ferro'))
+  for k,fields,label in [('weights',('date','weight','height','farm','responsible','notes'),'Pesagem'),('moves',('date','type','origin','destination','pasture','reason','notes'),'Movimentação'),('sales',('date','type','lot','qty','value','notes'),'Venda/abate')]:
+   log_related(old[k],d[k],fields,label,resolve_ferro)
+  log_related(old['config'].get('costs',[]),costs,('date','type','cents','allocation','note'),'Custo (centavos)',lambda r,new:r.get('animalId'))
+  log_related(old['config'].get('saleAllocations',[]),allocations,('saleId','cents','allocation'),'Rateio de receita (centavos)',lambda r,new:r.get('animalId'))
  backup() # snapshot anterior; inclusive antes de importações
  with connect() as c:
   for k in ('status_history','weights','moves','sales','animals'): c.execute('DELETE FROM '+k)
