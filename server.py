@@ -31,11 +31,8 @@ def observe_version():
   if not old or old.get('version')!=VERSION: update_event('version','Versão observada ao iniciar o servidor')
 def check_update():
  try:
-  req=Request('https://api.github.com/repos/Phna-b/controle-de-bois/releases/latest',headers={'User-Agent':'Controle-de-bois','Accept':'application/vnd.github+json'})
-  with urlopen(req,timeout=5) as response:
-   raw=response.read(2_000_001)
-  if len(raw)>2_000_000: raise ValueError('Resposta excessiva')
-  release=json.loads(raw); tag=release['tag_name']
+  from updater import latest_release
+  release=latest_release(); tag=release['tag_name']
   if not re.fullmatch(r'v\d+\.\d+\.\d+',tag) or release.get('draft') or release.get('prerelease'): raise ValueError('Versão inválida')
   available=tuple(map(int,tag[1:].split('.')))>tuple(map(int,VERSION.split('.')))
   result={'available':available,'latest':tag,'message':('Nova versão disponível. Clique em Instalar atualização para reiniciar o sistema.' if available else 'Você está com a versão estável mais recente.')}

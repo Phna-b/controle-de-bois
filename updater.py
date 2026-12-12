@@ -2,6 +2,7 @@
 import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, zipfile, traceback
 from pathlib import Path
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 from datetime import datetime
 ROOT=Path(__file__).resolve().parent
 REPO='Phna-b/controle-de-bois'
@@ -31,11 +32,25 @@ def get(url,limit):
 def ver(s):
  if not re.fullmatch(r'v?\d+\.\d+\.\d+',s): raise ValueError('Versão inválida')
  return tuple(map(int,s.lstrip('v').split('.')))
+def latest_release():
+ # Public release asset download does not use the REST API quota.
+ try:
+  m=json.loads(get(f'https://github.com/{REPO}/releases/latest/download/update-manifest.json',64_000))
+ except HTTPError as e:
+  if e.code!=404: raise
+  return json.loads(get(f'https://api.github.com/repos/{REPO}/releases/latest',2_000_000))
+ tag=m['tag_name']; ver(tag)
+ if not re.fullmatch(r'v\d+\.\d+\.\d+',tag): raise ValueError('Tag inválida')
+ digest=m['sha256']
+ if not re.fullmatch(r'[0-9a-f]{64}',digest): raise ValueError('SHA-256 inválido')
+ name='controle-de-bois-modular-update.zip'
+ return {'tag_name':tag,'draft':False,'prerelease':False,'assets':[{'name':name,'browser_download_url':f'https://github.com/{REPO}/releases/download/{tag}/{name}','digest':'sha256:'+digest}]}
+
 def update(status=print, confirm=lambda tag: input(f"Nova versão {tag}. Instalar? [S/n] ").strip().lower() in ("", "s", "sim")):
  current=json.loads((ROOT/'version.json').read_text())['version']
  status('Verificando atualizações...')
  try:
-  release=json.loads(get(f'https://api.github.com/repos/{REPO}/releases/latest',2_000_000))
+  release=latest_release()
  except (OSError, TimeoutError) as e:
   status('Consulta indisponível: '+str(e)+' | Iniciando offline.'); return False
  tag=release['tag_name']

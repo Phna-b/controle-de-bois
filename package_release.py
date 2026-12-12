@@ -21,3 +21,7 @@ with ZipFile('controle-de-bois-update.zip','w',ZIP_DEFLATED) as z:
  for f in LEGACY_FILES:
   if f=='server.py': z.writestr(f,source.replace('EMBEDDED_ASSETS={}', 'EMBEDDED_ASSETS='+repr(embedded),1))
   else: z.write(f,f)
+
+# Manifest published alongside the immutable versioned package.
+import hashlib
+Path("update-manifest.json").write_text(json.dumps({"tag_name":"v"+version,"sha256":hashlib.sha256(Path("controle-de-bois-modular-update.zip").read_bytes()).hexdigest()},indent=2),encoding="utf-8")
