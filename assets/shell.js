@@ -49,7 +49,7 @@ setMenuCollapsed(menuCollapsed);
 // Local theme only: no changes to SQLite or application state.
 const themePreferenceKey='controle-de-bois.theme',themeSelect=$('themeMode'),themeMedia=matchMedia('(prefers-color-scheme: dark)');
 let themePreference='light';try{let v=localStorage.getItem(themePreferenceKey);if(['light','dark','auto'].includes(v))themePreference=v}catch(e){}
-function applyAppTheme(){document.documentElement.dataset.theme=themePreference==='dark'||(themePreference==='auto'&&themeMedia.matches)?'dark':'light';themeSelect.value=themePreference;}
+function applyAppTheme(){document.documentElement.dataset.theme=themePreference==='dark'||(themePreference==='auto'&&themeMedia.matches)?'dark':'light';document.documentElement.dataset.carbonTheme=document.documentElement.dataset.theme==='dark'?'g100':'g10';themeSelect.value=themePreference;}
 themeSelect.addEventListener('change',()=>{themePreference=themeSelect.value;try{localStorage.setItem(themePreferenceKey,themePreference)}catch(e){}applyAppTheme()});
 themeMedia.addEventListener('change',()=>{if(themePreference==='auto')applyAppTheme()});applyAppTheme();
 

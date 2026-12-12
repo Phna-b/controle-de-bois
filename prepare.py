@@ -7,8 +7,9 @@ root=Path(__file__).resolve().parent/'vendor'; root.mkdir(exist_ok=True)
 def fetch(url):
  print('Obtendo',url,flush=True)
  with urlopen(Request(url,headers={'User-Agent':'BoviMax setup'}),timeout=45) as r: return r.read()
-url='https://unpkg.com/carbon-components@10.58.15/css/carbon-components.min.css'
+url='https://unpkg.com/@carbon/styles@1.75.0/css/styles.min.css'
 css=fetch(url).decode()
+if '.cds--btn' not in css or '--cds-' not in css: raise RuntimeError('CSS Carbon V11 inválido')
 # Resolve CSS resources at installation time, including fonts, not at runtime.
 cache={}
 def embed(m):
@@ -20,6 +21,6 @@ def embed(m):
  return 'url("'+cache[u]+'")'
 css=re.sub(r'url\(([^)]*)\)',embed,css)
 (root/'carbon.css').write_text(css,encoding='utf-8')
-(root/'CARBON-LICENSE.txt').write_bytes(fetch('https://unpkg.com/carbon-components@10.58.15/LICENSE'))
+(root/'CARBON-LICENSE.txt').write_bytes(fetch('https://unpkg.com/@carbon/styles@1.75.0/LICENSE'))
 (root/'xlsx.js').write_bytes(fetch('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js'))
 print('Dependências preparadas. Uso offline disponível.')
