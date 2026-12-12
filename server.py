@@ -45,6 +45,13 @@ def check_update():
 def connect():
  c=sqlite3.connect(DB); c.execute('PRAGMA foreign_keys=ON'); return c
 
+def ensure_indexes(c):
+ # Non-unique indexes preserve historical duplicates and existing identifiers.
+ for table in ('weights','moves','sales'):
+  c.execute(f'CREATE INDEX IF NOT EXISTS idx_{table}_ferro_date ON {table}(ferro,date)')
+ c.execute('CREATE INDEX IF NOT EXISTS idx_animals_status ON animals(status)')
+ c.execute('PRAGMA optimize')
+
 def init():
  with connect() as c:
   c.executescript('''CREATE TABLE IF NOT EXISTS animals(id TEXT PRIMARY KEY, ferro TEXT NOT NULL UNIQUE, status TEXT NOT NULL, payload TEXT NOT NULL);
@@ -55,12 +62,18 @@ CREATE TABLE IF NOT EXISTS status_history(ferro TEXT REFERENCES animals(ferro), 
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 INSERT OR IGNORE INTO meta VALUES('revision','0');''')
   c.execute('INSERT OR IGNORE INTO meta VALUES(?,?)',('config',json.dumps(DEFAULT)))
+  ensure_indexes(c)
 
 def state():
  with connect() as c:
+  c.execute('BEGIN') # consistent snapshot across all reads
   d={k:[json.loads(r[0]) for r in c.execute('SELECT payload FROM '+k+' ORDER BY rowid')] for k in KEYS}
-  for a in d['animals']: a['statusHistory']=[json.loads(r[0]) for r in c.execute('SELECT payload FROM status_history WHERE ferro=? ORDER BY seq',(a['ferro'],))]
-  d['config']=json.loads(c.execute("SELECT value FROM meta WHERE key='config'").fetchone()[0]); return d,int(c.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0])
+  histories={}
+  for ferro,payload in c.execute('SELECT ferro,payload FROM status_history ORDER BY ferro,seq'):
+   histories.setdefault(ferro,[]).append(json.loads(payload))
+  for a in d['animals']: a['statusHistory']=histories.get(a['ferro'],[])
+  meta=dict(c.execute("SELECT key,value FROM meta WHERE key IN ('config','revision')"))
+  d['config']=json.loads(meta['config']); return d,int(meta['revision'])
 def backup():
  return snapshot(DB)
 
@@ -197,12 +210,10 @@ def write(d,rev,importing=False):
  backup() # snapshot anterior; inclusive antes de importações
  with connect() as c:
   for k in ('status_history','weights','moves','sales','animals'): c.execute('DELETE FROM '+k)
-  for a in d['animals']:
-   payload={k:v for k,v in a.items() if k!='statusHistory'}
-   c.execute('INSERT INTO animals VALUES(?,?,?,?)',(a['id'],a['ferro'],a['status'],json.dumps(payload,ensure_ascii=False)))
-   for i,h in enumerate(a.get('statusHistory',[])): c.execute('INSERT INTO status_history VALUES(?,?,?)',(a['ferro'],i,json.dumps(h,ensure_ascii=False)))
+  c.executemany('INSERT INTO animals VALUES(?,?,?,?)',((a['id'],a['ferro'],a['status'],json.dumps({k:v for k,v in a.items() if k!='statusHistory'},ensure_ascii=False)) for a in d['animals']))
+  c.executemany('INSERT INTO status_history VALUES(?,?,?)',((a['ferro'],i,json.dumps(h,ensure_ascii=False)) for a in d['animals'] for i,h in enumerate(a.get('statusHistory',[]))))
   for k in KEYS[1:]:
-   for r in d[k]: c.execute('INSERT INTO '+k+' VALUES(?,?,?,?)',(r['id'],r.get('ferro') or None,r['date'],json.dumps(r,ensure_ascii=False)))
+   c.executemany('INSERT INTO '+k+' VALUES(?,?,?,?)',((r['id'],r.get('ferro') or None,r['date'],json.dumps(r,ensure_ascii=False)) for r in d[k]))
   c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(d['config'],ensure_ascii=False),)); c.execute("UPDATE meta SET value=? WHERE key='revision'",(str(current+1),))
  if settings()['external_backup']:
   try: backup()
@@ -261,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
       with sqlite3.connect(p) as disk: disk.backup(src)
       if src.execute('PRAGMA integrity_check').fetchone()[0]!='ok': raise ValueError('Backup corrompido')
       rev=state()[1]; backup()
-      with connect() as dst: src.backup(dst); dst.execute("UPDATE meta SET value=? WHERE key='revision'",(str(rev+1),))
+      with connect() as dst: src.backup(dst); ensure_indexes(dst); dst.execute("UPDATE meta SET value=? WHERE key='revision'",(str(rev+1),))
      return self.send({'ok':True})
    return self.send({'error':'Não encontrado'},404)
   except Exception as e: return self.send({'error':str(e)},400)

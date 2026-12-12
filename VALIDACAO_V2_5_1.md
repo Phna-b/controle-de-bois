@@ -1,0 +1,6 @@
+# V2.5.1
+- Gráfico de evolução de peso: tooltip interno com data e peso em cada ponto, por mouse ou foco de teclado. Link removido somente desse gráfico.
+- SQLite: leitura consistente em transação, carregamento de histórico de status em lote, inserções executemany, índices não exclusivos por ferro/data em pesagens, movimentações e vendas, e status em animais. Criação idempotente na inicialização e após restauração física.
+- A API ainda carrega a base inteira e a gravação ainda substitui os registros em transação; não foi alterada a semântica de persistência nem a ordem dos registros. Índices não aceleram necessariamente leituras integrais. Não foi medido ganho de tempo de ponta a ponta.
+- Testes: Chromium com API simulada, hover em três pontos de cada uma das duas abas, foco no tema escuro, outros links preservados; SQLite real em cópia do backup: inicialização repetida, equivalência dos registros, EXPLAIN QUERY PLAN dos três índices ferro/data, integrity_check, foreign_key_check, importação em lote e comparação dos registros. 296 animais, 1459 pesagens, 324 movimentações, 33 vendas, 316 eventos de status. Sintaxe JS/Python verificada.
+- Não testado: restauração via HTTP, Carbon oficial, publicação GitHub e Windows. Nenhum dado do usuário incluído no ZIP.
