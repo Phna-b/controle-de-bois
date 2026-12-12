@@ -6,7 +6,10 @@ from datetime import datetime
 ROOT=Path(__file__).resolve().parent
 REPO='Phna-b/controle-de-bois'
 from local_settings import DATA, settings, snapshot, atomic_json
-FILES=('updater.py','local_settings.py','index.html','server.py','prepare.py','version.json','vendor/carbon.css','vendor/xlsx.js','vendor/CARBON-LICENSE.txt')
+LEGACY_FILES=('updater.py','local_settings.py','index.html','server.py','prepare.py','version.json','vendor/carbon.css','vendor/xlsx.js','vendor/CARBON-LICENSE.txt')
+ASSET_FILES=('assets/admin.css', 'assets/admin.js', 'assets/animal-list.js', 'assets/app.css', 'assets/core.js', 'assets/dashboard.js', 'assets/finance-reports.js', 'assets/main.js', 'assets/operations.js', 'assets/records.js', 'assets/shell.js', 'assets/table-layout.js', 'assets/table-search.js', 'assets/theme-init.js')
+FILES=LEGACY_FILES+ASSET_FILES
+
 def worker_command(path,*args):
  if getattr(sys,'frozen',False): return [sys.executable,'--worker',str(path),*args]
  return [sys.executable,str(path),*args]
@@ -38,8 +41,8 @@ def update(status=print, confirm=lambda tag: input(f"Nova versão {tag}. Instala
  tag=release['tag_name']
  if release.get('draft') or release.get('prerelease') or ver(tag)<=ver(current):
   status('Nenhuma atualização disponível.'); return False
- assets={a['name']:a for a in release['assets']}; a=assets['controle-de-bois-update.zip']; prefix=f'https://github.com/{REPO}/releases/download/{tag}/'
- if a['browser_download_url']!=prefix+'controle-de-bois-update.zip': raise ValueError('Origem inválida')
+ assets={a['name']:a for a in release['assets']}; a=assets['controle-de-bois-modular-update.zip']; prefix=f'https://github.com/{REPO}/releases/download/{tag}/'
+ if a['browser_download_url']!=prefix+'controle-de-bois-modular-update.zip': raise ValueError('Origem inválida')
  if not confirm(tag):
   status('Atualização adiada.'); return False
  status('Baixando a nova versão...')

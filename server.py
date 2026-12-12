@@ -12,6 +12,9 @@ DATA.mkdir(parents=True,exist_ok=True); BACK=DATA/'backups'; BACK.mkdir(exist_ok
 DB=DATA/'bovimax.sqlite3'; LOCK=threading.RLock(); TOKEN=secrets.token_hex(24); PORT=8765
 KEYS=('animals','weights','moves','sales'); DEFAULT={'days':30,'target':450,'farms':'','breeds':'','pastures':''}
 VERSION=json.loads((ROOT/'version.json').read_text(encoding='utf-8'))['version']
+# Legacy update packages embed a read-only copy of these assets at build time.
+EMBEDDED_ASSETS={}
+ASSET_NAMES=('assets/admin.css', 'assets/admin.js', 'assets/animal-list.js', 'assets/app.css', 'assets/core.js', 'assets/dashboard.js', 'assets/finance-reports.js', 'assets/main.js', 'assets/operations.js', 'assets/records.js', 'assets/shell.js', 'assets/table-layout.js', 'assets/table-search.js', 'assets/theme-init.js')
 UPDATE_LOG=DATA/'update_history.json'
 UPDATE_LOCK=threading.RLock()
 def update_history():
@@ -218,6 +221,12 @@ class Handler(BaseHTTPRequestHandler):
    if path=='/api/state':
     d,r=state(); return self.send({'data':d,'revision':r,'token':TOKEN})
    if path=='/api/backups': return self.send({'path':str(DATA),'files':[p.name for p in sorted(BACK.glob('*.sqlite3'),reverse=True)],'carbon':(ROOT/'vendor/carbon.css').exists()})
+  if path.lstrip('/') in ASSET_NAMES and path.startswith('/assets/'):
+   name=path[1:]; p=ROOT/name
+   if name in EMBEDDED_ASSETS: data=EMBEDDED_ASSETS[name].encode('utf-8')
+   elif p.is_file(): data=p.read_bytes()
+   else: return self.send({'error':'Arquivo da interface ausente'},404)
+   self.send_response(200); self.send_header('Cache-Control','no-store'); self.send_header('Content-Type','text/css; charset=utf-8' if name.endswith('.css') else 'application/javascript; charset=utf-8'); self.end_headers(); self.wfile.write(data); return
   if path=='/': p=ROOT/'index.html'
   elif path=='/vendor/carbon.css': p=ROOT/'vendor/carbon.css'
   elif path=='/vendor/xlsx.js': p=ROOT/'vendor/xlsx.js'

@@ -16,6 +16,7 @@ UninstallDisplayIcon={app}\runtime\ControleDeBois.exe
 [Files]
 Source: "dist\ControleDeBois\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "index.html"; DestDir: "{app}\app"; Flags: ignoreversion
+Source: "assets\*"; DestDir: "{app}\app\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "server.py"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "updater.py"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "local_settings.py"; DestDir: "{app}\app"; Flags: ignoreversion
