@@ -14,3 +14,37 @@ if(!rows.length)rows=animalTipRows(a,true);attachTip(el,name+' · '+value,(desc?
 for(let panel of root.querySelectorAll('.panel')){let heading=panel.querySelector('h2')?.textContent||'';for(let row of panel.querySelectorAll('.barrow')){let spans=row.querySelectorAll(':scope > span'),label=spans[0]?.textContent||'',value=spans[1]?.textContent||'',a=[];let detail='';if(heading==='Rebanho por fazenda')a=live.filter(x=>(x.farm||'Sem fazenda')===label);else if(heading==='Evolução mensal de bois vivos'){let [y,m]=label.split('-').map(Number),last=new Date(y,m,0).getDate(),limit=label+'-'+String(last).padStart(2,'0');a=db.animals.filter(x=>(x.statusHistory||[]).filter(h=>h.date&&h.date<=limit).sort((l,r)=>l.date.localeCompare(r.date)).at(-1)?.to==='Vivo');let deltaText=row.querySelector('.trend-badge')?.textContent||'Base';detail='Variação em relação ao mês anterior: '+deltaText+'.'}else if(heading==='Distribuição de peso dos vivos'){let limits=label.match(/\d+/g)?.map(Number)||[];a=measured.filter(x=>{let w=stats(x).last;return label.startsWith('Até')?w<=limits[0]:label.startsWith('Acima')?w>limits[0]:w>limits[0]&&w<=limits[1]})}attachTip(row,label+' · '+value,(detail?detail+' ':'')+a.length+' bois',animalTipRows(a,true))}
 if(heading==='Distribuição de peso dos vivos'){let el=panel.querySelector('.dashboard-unweighed'),missing=live.filter(a=>stats(a).last===null);if(el)attachTip(el,'Sem pesagem · '+missing.length,missing.length?'Bois vivos sem nenhuma pesagem registrada.':'Todos os bois vivos possuem pesagem.',missing.map(a=>`${a.ferro} · ${a.farm||'Sem fazenda'} · Sem pesagem`))}
 for(let tr of panel.querySelectorAll('tbody tr')){let cells=[...tr.cells].map(c=>c.textContent.trim()),label=cells[0],a=[];if(heading==='Desempenho por fazenda')a=live.filter(x=>(x.farm||'Sem fazenda')===label);else if(heading==='Desempenho por fornecedor')a=db.animals.filter(x=>(x.supplier||'Não informado')===label&&aw(x.ferro).length>1&&daydiff(aw(x.ferro)[0].date,aw(x.ferro).at(-1).date)>0);attachTip(tr,heading+' · '+label,cells.join(' · '),animalTipRows(a,true))}}}
+
+// Dashboard presentation only. Move existing nodes after table decoration so saved-query keys remain stable.
+function layoutDashboard(root){
+ root.classList.add('dashboard-layout');
+ const panels=[...root.querySelectorAll('.panel')], tiles=[...root.querySelectorAll('.tile')];
+ const panel=name=>panels.find(p=>p.querySelector('h2')?.textContent.trim()===name);
+ const heading=(title,description)=>{const h=document.createElement('div');h.className='dash-section-heading';h.innerHTML=`<h2>${esc(title)}</h2><p>${esc(description)}</p>`;return h};
+ const section=(title,description)=>{const el=document.createElement('section');el.className='dash-section';el.append(heading(title,description));return el};
+ const group=(parent,names)=>{const grid=document.createElement('div');grid.className='dash-kpi-grid';for(const name of names){const t=tiles.find(x=>x.querySelector('small')?.textContent.startsWith(name));if(t){grid.append(t)}}parent.append(grid)};
+ const place=(parent,names,cls='')=>{const grid=document.createElement('div');grid.className='dash-panel-grid '+cls;for(const name of names){const p=panel(name);if(p){p.classList.add('dash-panel');grid.append(p)}}if(grid.childElementCount)parent.append(grid)};
+ const overview=section('Rebanho','Situação atual dos animais cadastrados.');
+ group(overview,['Animais vivos','Bois cadastrados','Pesagens pendentes','Acima do peso de referência']);
+ group(overview,['Abatidos','Mortos','Vendidos','Movimentações']);
+ const herd=section('Distribuição e evolução','Composição do rebanho e variação mensal.');
+ place(herd,['Evolução mensal de bois vivos','Rebanho por fazenda','Distribuição de peso dos vivos'],'dash-evolution-grid');
+ const evolution=herd.querySelector('.dash-evolution-grid');if(evolution&&evolution.children.length===3){const stack=document.createElement('div');stack.className='dash-chart-stack';stack.append(...Array.from(evolution.children).slice(1));evolution.append(stack)}
+ const weights=section('Pesagens e desempenho','Acompanhamento das medições e do ganho de peso.');
+ group(weights,['Peso total dos vivos','Peso médio dos vivos','GMD médio','Pesagens registradas']);
+ place(weights,['Últimas pesagens'],'dash-single');
+ place(weights,['Desempenho por fazenda','Desempenho por fornecedor']);
+ const health=section('Permanência e mortalidade','Indicadores complementares do histórico.');
+ group(health,['Óbitos em','Mortalidade no ano','Permanência média','Custo operacional']);
+ place(health,['Relatórios'],'dash-single');
+ const intro=root.querySelector(':scope > p');const note=root.querySelector(':scope > .note');
+ const leftovers=tiles.filter(t=>!t.closest('.dash-section'));if(leftovers.length){const g=document.createElement('div');g.className='dash-kpi-grid';g.append(...leftovers);health.append(g)}
+ for(const p of panels.filter(p=>!p.closest('.dash-section')))health.append(p);
+ root.replaceChildren(...[intro,note,overview,herd,weights,health].filter(Boolean));
+ for(const p of root.querySelectorAll('.dash-panel')){const h=p.querySelector('h2');if(h)p.setAttribute('aria-label',h.textContent);}
+ const latest=panel('Últimas pesagens');if(latest){latest.querySelector('.panel-intro').textContent='5 registros por página inicialmente. Pesquise e filtre todo o histórico.';}
+ for(const p of [panel('Rebanho por fazenda'),panel('Distribuição de peso dos vivos')]){if(!p)continue;for(const row of p.querySelectorAll('.barrow')){const spans=row.querySelectorAll(':scope > span');const n=parseInt(spans[1]?.textContent,10);if(Number.isFinite(n)){const total=db.animals.filter(a=>a.status==='Vivo').length;const pct=total?100*n/total:0;row.querySelector('.fill').style.width=pct+'%';spans[1].textContent=n+' · '+fmt(pct,1)+'%';}}}
+ const missing=root.querySelector('.dashboard-unweighed');if(missing)missing.classList.add('dash-missing');
+ const live=tiles.find(t=>t.querySelector('small')?.textContent==='Animais vivos');if(live){live.classList.add('dash-primary-kpi');}
+ for(const t of tiles){const name=t.querySelector('small')?.textContent||'';if(name==='Pesagens pendentes'&&Number(t.querySelector('strong')?.textContent)>0)t.classList.add('dash-attention-kpi')}
+}
