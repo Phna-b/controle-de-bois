@@ -196,6 +196,23 @@ def validate_changes(d, old, importing):
     if r['type']=='Transferência' and r.get('pasture') and 'locationRecords' in cfg and not any(l.get('name')==r['pasture'] and l.get('farm')==r['destination'] and l.get('active') for l in cfg['locationRecords']): raise ValueError('Pasto não pertence à fazenda de destino')
     if r['type']=='Mudança de pasto' and 'locationRecords' in cfg and not any(l.get('name')==r['destination'] and l.get('active') and (l.get('farm') or '')==(a.get('farm') or '') and (not r.get('pasture') or r['pasture']==l.get('name')) for l in cfg['locationRecords']): raise ValueError('Pasto de destino inválido')
 
+def validate_duplicates(old,new):
+ # Compare business keys, not generated IDs or free-text notes. Historical
+ # duplicates can remain or be reduced, but their count cannot increase.
+ from collections import Counter
+ from decimal import Decimal
+ import unicodedata
+ def norm(v): return unicodedata.normalize('NFC',str(v or '')).strip().casefold()
+ def key(k,r):
+  if k=='animals': return (norm(r['ferro']),)
+  if k=='weights': return (norm(r['ferro']),r['date'],Decimal(str(r['weight'])))
+  return tuple(norm(r.get(f)) for f in ('ferro','date','type','origin','destination','pasture'))
+ for k,label in (('animals','Ferro'),('weights','Pesagem'),('moves','Movimentação')):
+  before=Counter(key(k,r) for r in old[k]); after=Counter(key(k,r) for r in new[k])
+  for identity,count in after.items():
+   if count>max(1,before[identity]):
+    raise ValueError(label+' duplicada: '+ ' / '.join(map(str,identity)))
+
 def write(d,rev,importing=False,source=None):
  with LOCK: return _write(d,rev,importing,source)
 
@@ -333,6 +350,7 @@ def _write(d,rev,importing=False,source=None):
    incoming=a.get('audit',[])
    a['audit']=list(previous_a.get('audit',[])) if previous_a else ([x for x in incoming if isinstance(x,dict)] if isinstance(incoming,list) else [])
  validate_changes(d,old,importing)
+ if source!='Restauração SQLite': validate_duplicates(old,d)
  backup() # snapshot anterior; inclusive antes de importações
  with connect() as c:
   c.execute('BEGIN IMMEDIATE')

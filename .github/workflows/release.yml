@@ -18,6 +18,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install cryptography==46.0.4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -63,9 +64,15 @@ jobs:
           if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assinar manifesto e pacotes
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          python tools/sign_release.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:RELEASE_TAG update-manifest.json controle-de-bois-update.zip controle-de-bois-modular-update.zip controle-de-bois-instalador.zip release/controle-de-bois-setup.exe --target $env:GITHUB_SHA --generate-notes --title "Controle de bois $env:RELEASE_TAG"
+          gh release create $env:RELEASE_TAG update-manifest.json update-manifest.sig controle-de-bois-update.zip controle-de-bois-modular-update.zip controle-de-bois-instalador.zip release/controle-de-bois-setup.exe --target $env:GITHUB_SHA --generate-notes --title "Controle de bois $env:RELEASE_TAG"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

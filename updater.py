@@ -32,18 +32,33 @@ def get(url,limit):
 def ver(s):
  if not re.fullmatch(r'v?\d+\.\d+\.\d+',s): raise ValueError('Versão inválida')
  return tuple(map(int,s.lstrip('v').split('.')))
+# Trust anchor: generated once by the repository owner, never downloaded from a release.
+SIGNING_MODULUS = "CONFIGURE_PUBLIC_KEY"
+SIGNING_EXPONENT = 65537
+
+def verify_manifest(raw, signature, modulus=None):
+ # RSA PKCS#1 v1.5 / SHA-256, strict complete encoded-message comparison.
+ import hmac
+ n=int(SIGNING_MODULUS,16) if modulus is None else modulus
+ if n.bit_length()<3072 or n.bit_length()>4096 or n%2==0: raise ValueError('Chave pública inválida')
+ size=(n.bit_length()+7)//8
+ if len(signature)!=size or int.from_bytes(signature,'big')>=n: raise ValueError('Assinatura digital inválida')
+ digest_info=bytes.fromhex('3031300d060960864801650304020105000420')+hashlib.sha256(raw).digest()
+ expected=b'\x00\x01'+b'\xff'*(size-len(digest_info)-3)+b'\x00'+digest_info
+ actual=pow(int.from_bytes(signature,'big'),SIGNING_EXPONENT,n).to_bytes(size,'big')
+ if not hmac.compare_digest(actual,expected): raise ValueError('Assinatura digital inválida')
+
 def latest_release():
- # Public release asset download does not use the REST API quota.
- try:
-  m=json.loads(get(f'https://github.com/{REPO}/releases/latest/download/update-manifest.json',64_000))
- except HTTPError as e:
-  if e.code!=404: raise
-  return json.loads(get(f'https://api.github.com/repos/{REPO}/releases/latest',2_000_000))
- tag=m['tag_name']; ver(tag)
- if not re.fullmatch(r'v\d+\.\d+\.\d+',tag): raise ValueError('Tag inválida')
- digest=m['sha256']
- if not re.fullmatch(r'[0-9a-f]{64}',digest): raise ValueError('SHA-256 inválido')
- name='controle-de-bois-modular-update.zip'
+ if SIGNING_MODULUS=='CONFIGURE_PUBLIC_KEY': raise ValueError('Chave pública de atualização não configurada')
+ # No unsigned fallback, including on HTTP 404.
+ base=f'https://github.com/{REPO}/releases/latest/download/'
+ raw=get(base+'update-manifest.json',64_000)
+ signature=get(base+'update-manifest.sig',1024)
+ verify_manifest(raw,signature)
+ m=json.loads(raw); tag=m['tag_name']
+ if m.get('format')!=1 or m.get('repository')!=REPO or not re.fullmatch(r'v\d+\.\d+\.\d+',tag): raise ValueError('Manifesto inválido')
+ name='controle-de-bois-modular-update.zip'; digest=m['sha256']
+ if not re.fullmatch(r'[0-9a-f]{64}',digest) or m['files'][name]!=digest: raise ValueError('SHA-256 inválido')
  return {'tag_name':tag,'draft':False,'prerelease':False,'assets':[{'name':name,'browser_download_url':f'https://github.com/{REPO}/releases/download/{tag}/{name}','digest':'sha256:'+digest}]}
 
 def update(status=print, confirm=lambda tag: input(f"Nova versão {tag}. Instalar? [S/n] ").strip().lower() in ("", "s", "sim")):
@@ -62,7 +77,7 @@ def update(status=print, confirm=lambda tag: input(f"Nova versão {tag}. Instala
   status('Atualização adiada.'); return False
  status('Baixando a nova versão...')
  raw=get(a['browser_download_url'],50_000_000)
- status('Validando integridade do pacote...')
+ status('Validando SHA-256 do pacote assinado...')
  digest=a.get('digest') or ''
  if not digest.startswith('sha256:') or hashlib.sha256(raw).hexdigest()!=digest[7:]: raise ValueError('Digest ausente ou inválido')
  with tempfile.TemporaryDirectory(dir=ROOT.parent) as tmp:

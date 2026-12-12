@@ -42,6 +42,13 @@ class BackendTests(unittest.TestCase):
   with server.connect() as c:c.execute("CREATE TRIGGER fail_insert BEFORE INSERT ON animals BEGIN SELECT RAISE(ABORT,'failure'); END")
   with self.assertRaises(sqlite3.IntegrityError):server.write(d,r)
   self.assertEqual(server.audit_page()['total'],0);self.assertEqual(server.state()[1],r)
+ def test_duplicate_write_atomic(self):
+  d,r=server.state();d['animals']=[self.animal()];r=server.write(d,r)
+  d,_=server.state();d['weights']=[{'id':'w1','ferro':'001','date':'2020-02-01','weight':200}];r=server.write(d,r)
+  before=server.state(); audit=server.audit_page()['total']; d=copy.deepcopy(before[0]);d['weights'].append(dict(d['weights'][0],id='w2',weight='200.0'))
+  for importing in (False,True):
+   with self.assertRaisesRegex(ValueError,'duplicada'):server.write(copy.deepcopy(d),r,importing)
+   self.assertEqual(server.state(),before);self.assertEqual(server.audit_page()['total'],audit)
  def test_revision_conflict(self):
   d,r=server.state();server.write(d,r)
   with self.assertRaises(ValueError):server.write(d,r)
