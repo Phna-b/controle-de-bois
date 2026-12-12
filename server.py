@@ -1,4 +1,4 @@
-import os, sys, json, sqlite3, threading, webbrowser, re, secrets
+import os, sys, json, sqlite3, threading, webbrowser, re, secrets, math
 from pathlib import Path
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -81,20 +81,68 @@ def valid_date(v):
  try: return datetime.strptime(v,'%Y-%m-%d').strftime('%Y-%m-%d')==v
  except (ValueError,TypeError): return False
 
+def validate_changes(d, old, importing):
+ # Existing historical records are not reinterpreted on ordinary edits.
+ if type(importing) is not bool: raise ValueError('Modo de importação inválido')
+ def changed(r,p,keys): return not p or any(r.get(k)!=p.get(k) for k in keys)
+ def text(v): return isinstance(v,str) and bool(v.strip())
+ def number(v):
+  try: return not isinstance(v,bool) and math.isfinite(float(v))
+  except (ValueError,TypeError,OverflowError): return False
+ today=datetime.now().date().isoformat()
+ cfg=d['config']; prevcfg=old['config']
+ for k in ('days','target'):
+  v=cfg.get(k)
+  if v!=prevcfg.get(k) and (not number(v) or float(v)<=0 or (k=='days' and not float(v).is_integer())): raise ValueError('Parâmetro inválido: '+k)
+ animals={a['ferro']:a for a in d['animals']}
+ prior={a['id']:a for a in old['animals']}
+ for a in d['animals']:
+  p=prior.get(a['id'],{}) if not importing else {}
+  if not text(a['ferro']) or a['ferro']!=a['ferro'].strip(): raise ValueError('Ferro inválido')
+  h=a.get('statusHistory',[])
+  if not isinstance(h,list) or any(not isinstance(x,dict) for x in h): raise ValueError('Histórico de status inválido')
+  if not importing:
+   for k in ('entry','birth'):
+    v=a.get(k)
+    if changed(a,p,(k,)) and v and (not valid_date(v) or v>today): raise ValueError('Data inválida: '+k)
+   if changed(a,p,('entry','birth')) and a.get('entry') and a.get('birth') and a['birth']>a['entry']: raise ValueError('Nascimento posterior à entrada')
+   for x in h[len(p.get('statusHistory',[])):]:
+    v=x.get('date')
+    if not valid_date(v) or v>today or (a.get('entry') and v<a['entry']): raise ValueError('Data efetiva do status inválida')
+    if not text(x.get('reason')): raise ValueError('Informe o motivo do status')
+    if x.get('to')=='Morto' and not text(x.get('cause')): raise ValueError('Informe a causa do óbito')
+ for k in ('weights','moves'):
+  previous={r['id']:r for r in old[k]}
+  for r in d[k]:
+   p=previous.get(r['id'],{})
+   if importing: continue
+   a=animals[r['ferro']]
+   if changed(r,p,('date',)) and (r['date']>today or (a.get('entry') and r['date']<a['entry'])): raise ValueError('Data do registro fora do período do boi')
+   if k=='weights':
+    if changed(r,p,('height',)) and r.get('height') not in (None,'') and (not number(r['height']) or float(r['height'])<0): raise ValueError('Altura inválida')
+   if k=='moves' and changed(r,p,('type','destination','pasture')):
+    if not text(r.get('type')): raise ValueError('Informe o tipo da movimentação')
+    if r['type'] in ('Transferência','Mudança de pasto') and not text(r.get('destination')): raise ValueError('Informe o destino da movimentação')
+    if r['type']=='Transferência' and 'farmRecords' in cfg and not any(f.get('name')==r['destination'] and f.get('active') for f in cfg['farmRecords']): raise ValueError('Fazenda de destino inválida')
+    if r['type']=='Transferência' and r.get('pasture') and 'locationRecords' in cfg and not any(l.get('name')==r['pasture'] and l.get('farm')==r['destination'] and l.get('active') for l in cfg['locationRecords']): raise ValueError('Pasto não pertence à fazenda de destino')
+    if r['type']=='Mudança de pasto' and 'locationRecords' in cfg and not any(l.get('name')==r['destination'] and l.get('active') and (l.get('farm') or '')==(a.get('farm') or '') and (not r.get('pasture') or r['pasture']==l.get('name')) for l in cfg['locationRecords']): raise ValueError('Pasto de destino inválido')
+
 def write(d,rev,importing=False):
  old,current=state()
  if rev!=current: raise ValueError('Base alterada em outra janela. Recarregue a página.')
+ if not isinstance(d,dict) or type(rev) is not int or type(importing) is not bool: raise ValueError('Solicitação inválida')
  if not isinstance(d.get('config'),dict): raise ValueError('Configuração inválida')
  previous={a['id']:a for a in old['animals']}; ferros=set()
  for k in KEYS:
   if not isinstance(d.get(k),list): raise ValueError('Estrutura inválida: '+k)
   ids=set()
   for r in d[k]:
-   if not isinstance(r,dict) or not re.fullmatch('[a-zA-Z0-9_-]+',str(r.get('id',''))) or r['id'] in ids: raise ValueError('ID inválido ou duplicado')
+   if not isinstance(r,dict) or not re.fullmatch('[a-zA-Z0-9_-]+',str(r.get('id',''))) or not isinstance(r.get('id'),str) or r['id'] in ids: raise ValueError('ID inválido ou duplicado')
    ids.add(r['id'])
    if k=='animals':
     f=r.get('ferro'); s=r.get('status'); h=r.get('statusHistory',[])
     if not isinstance(f,str) or not f.strip() or f in ferros: raise ValueError('Ferro vazio ou duplicado')
+    if not isinstance(h,list) or any(not isinstance(x,dict) for x in h): raise ValueError('Histórico inválido')
     if s not in ('Vivo','Vendido','Abatido','Morto','Inativo'): raise ValueError('Status inválido')
     if not importing:
      p=previous.get(r['id'])
@@ -207,6 +255,7 @@ def write(d,rev,importing=False):
    log_related(old[k],d[k],fields,label,resolve_ferro)
   log_related(old['config'].get('costs',[]),costs,('date','type','cents','allocation','note'),'Custo (centavos)',lambda r,new:r.get('animalId'))
   log_related(old['config'].get('saleAllocations',[]),allocations,('saleId','cents','allocation'),'Rateio de receita (centavos)',lambda r,new:r.get('animalId'))
+ validate_changes(d,old,importing)
  backup() # snapshot anterior; inclusive antes de importações
  with connect() as c:
   for k in ('status_history','weights','moves','sales','animals'): c.execute('DELETE FROM '+k)

@@ -56,3 +56,5 @@ html[data-theme="dark"] .toast{background:#393939;color:#fff;border:1px solid va
 .record-detail-link{color:#0f62fe;text-decoration:underline}html[data-theme="dark"] .record-detail-link{color:#78a9ff}
 
 .weight-point{cursor:help;stroke:transparent;stroke-width:12px;pointer-events:all;outline:none}.weight-point:hover,.weight-point:focus{r:6px;stroke:#0f62fe;stroke-width:2px}
+
+.audit-panel h2{margin:0 0 8px}.audit-panel>p{margin:0 0 16px}.audit-panel td{vertical-align:top}.audit-value{display:block;white-space:pre-wrap;overflow-wrap:anywhere;min-width:110px;max-width:360px}.audit-operation{display:inline-block;border:1px solid currentColor;padding:3px 8px;border-radius:12px;font-size:12px}.audit-panel .tablewrap{margin-top:0}
