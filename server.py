@@ -39,8 +39,13 @@ def check_update():
  except Exception:
   result={'available':False,'latest':None,'message':'Não foi possível consultar o GitHub. O aplicativo continua funcionando offline.'}
  update_event('check',result['message'],latest=result['latest']); return result
+class ClosingConnection(sqlite3.Connection):
+ def __exit__(self,*args):
+  try: return super().__exit__(*args)
+  finally: self.close()
+
 def connect():
- c=sqlite3.connect(DB); c.execute('PRAGMA foreign_keys=ON'); return c
+ c=sqlite3.connect(DB,factory=ClosingConnection); c.execute('PRAGMA foreign_keys=ON'); return c
 
 def ensure_indexes(c):
  # Non-unique indexes preserve historical duplicates and existing identifiers.
@@ -49,28 +54,95 @@ def ensure_indexes(c):
  c.execute('CREATE INDEX IF NOT EXISTS idx_animals_status ON animals(status)')
  c.execute('PRAGMA optimize')
 
+SCHEMA_VERSION=2
+
+def migrate(c):
+ version=c.execute('PRAGMA user_version').fetchone()[0]
+ if version>SCHEMA_VERSION: raise ValueError('Banco de dados de versão mais recente; atualize o aplicativo.')
+ if version==SCHEMA_VERSION: return
+ c.execute('BEGIN IMMEDIATE')
+ try:
+  if version<1:
+   for sql in (
+    "CREATE TABLE IF NOT EXISTS animals(id TEXT PRIMARY KEY, ferro TEXT NOT NULL UNIQUE, status TEXT NOT NULL, payload TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS weights(id TEXT PRIMARY KEY, ferro TEXT NOT NULL REFERENCES animals(ferro), date TEXT NOT NULL, payload TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS moves(id TEXT PRIMARY KEY, ferro TEXT NOT NULL REFERENCES animals(ferro), date TEXT NOT NULL, payload TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS sales(id TEXT PRIMARY KEY, ferro TEXT REFERENCES animals(ferro), date TEXT NOT NULL, payload TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS status_history(ferro TEXT REFERENCES animals(ferro), seq INTEGER, payload TEXT NOT NULL, PRIMARY KEY(ferro,seq))",
+    "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)",
+    "INSERT OR IGNORE INTO meta VALUES('revision','0')"):
+    c.execute(sql)
+   c.execute('INSERT OR IGNORE INTO meta VALUES(?,?)',('config',json.dumps(DEFAULT)))
+   ensure_indexes(c)
+   c.execute('PRAGMA user_version=1')
+  if version<2:
+   c.execute("CREATE TABLE IF NOT EXISTS audit_events(event_id INTEGER PRIMARY KEY AUTOINCREMENT, recorded_at TEXT NOT NULL, revision INTEGER NOT NULL, source TEXT NOT NULL, entity TEXT NOT NULL, record_id TEXT NOT NULL, operation TEXT NOT NULL CHECK(operation IN ('Inclusão','Alteração','Exclusão')), before_json TEXT, after_json TEXT)")
+   c.execute('CREATE INDEX IF NOT EXISTS idx_audit_entity_record ON audit_events(entity,record_id,event_id)')
+   c.execute('CREATE INDEX IF NOT EXISTS idx_audit_revision ON audit_events(revision)')
+   c.execute('PRAGMA user_version=2')
+  c.commit()
+ except BaseException:
+  c.rollback(); raise
+
 def init():
- with connect() as c:
-  c.executescript('''CREATE TABLE IF NOT EXISTS animals(id TEXT PRIMARY KEY, ferro TEXT NOT NULL UNIQUE, status TEXT NOT NULL, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS weights(id TEXT PRIMARY KEY, ferro TEXT NOT NULL REFERENCES animals(ferro), date TEXT NOT NULL, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS moves(id TEXT PRIMARY KEY, ferro TEXT NOT NULL REFERENCES animals(ferro), date TEXT NOT NULL, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sales(id TEXT PRIMARY KEY, ferro TEXT REFERENCES animals(ferro), date TEXT NOT NULL, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS status_history(ferro TEXT REFERENCES animals(ferro), seq INTEGER, payload TEXT NOT NULL, PRIMARY KEY(ferro,seq));
-CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-INSERT OR IGNORE INTO meta VALUES('revision','0');''')
-  c.execute('INSERT OR IGNORE INTO meta VALUES(?,?)',('config',json.dumps(DEFAULT)))
-  ensure_indexes(c)
+ with LOCK:
+  with connect() as c:
+   version=c.execute('PRAGMA user_version').fetchone()[0]
+   if version<SCHEMA_VERSION and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='animals'").fetchone(): backup()
+   migrate(c)
+
+def read_state(c):
+ d={k:[json.loads(r[0]) for r in c.execute('SELECT payload FROM '+k+' ORDER BY rowid')] for k in KEYS}
+ histories={}
+ for ferro,payload in c.execute('SELECT ferro,payload FROM status_history ORDER BY ferro,seq'):
+  histories.setdefault(ferro,[]).append(json.loads(payload))
+ for a in d['animals']: a['statusHistory']=histories.get(a['ferro'],[])
+ meta=dict(c.execute("SELECT key,value FROM meta WHERE key IN ('config','revision')"))
+ d['config']=json.loads(meta['config']); return d,int(meta['revision'])
 
 def state():
  with connect() as c:
-  c.execute('BEGIN') # consistent snapshot across all reads
-  d={k:[json.loads(r[0]) for r in c.execute('SELECT payload FROM '+k+' ORDER BY rowid')] for k in KEYS}
-  histories={}
-  for ferro,payload in c.execute('SELECT ferro,payload FROM status_history ORDER BY ferro,seq'):
-   histories.setdefault(ferro,[]).append(json.loads(payload))
-  for a in d['animals']: a['statusHistory']=histories.get(a['ferro'],[])
-  meta=dict(c.execute("SELECT key,value FROM meta WHERE key IN ('config','revision')"))
-  d['config']=json.loads(meta['config']); return d,int(meta['revision'])
+  c.execute('BEGIN')
+  return read_state(c)
+
+def audit_records(d):
+ result={}
+ for entity in KEYS:
+  result[entity]={r['id']:{k:v for k,v in r.items() if k!='audit'} for r in d[entity]}
+ cfg=d['config']; special=('farmRecords','locationRecords','costs','saleAllocations','domains','queries','defaultQueries','columnPrefs')
+ for entity in special[:4]:
+  result[entity]={str(r.get('id') or json.dumps([r.get('saleId'),r.get('animalId')],ensure_ascii=False)):r for r in cfg.get(entity,[])}
+ for entity in special[4:]:
+  result[entity]={str(k):v for k,v in cfg.get(entity,{}).items()}
+ result['config']={k:v for k,v in cfg.items() if k not in special}
+ return result
+
+def audit_diff(c,old,new,revision,source):
+ before,after=audit_records(old),audit_records(new)
+ now=datetime.now(timezone.utc).isoformat()
+ def encode(v): return json.dumps(v,ensure_ascii=False,sort_keys=True,allow_nan=False)
+ rows=[]
+ for entity in sorted(before.keys()|after.keys()):
+  a,b=before.get(entity,{}),after.get(entity,{})
+  for rid in sorted(a.keys()|b.keys()):
+   if rid in a and rid in b and a[rid]==b[rid]: continue
+   op='Inclusão' if rid not in a else 'Exclusão' if rid not in b else 'Alteração'
+   rows.append((now,revision,source,entity,rid,op,encode(a[rid]) if rid in a else None,encode(b[rid]) if rid in b else None))
+ c.executemany('INSERT INTO audit_events(recorded_at,revision,source,entity,record_id,operation,before_json,after_json) VALUES(?,?,?,?,?,?,?,?)',rows)
+
+def audit_page(offset=0,search='',entity='',operation=''):
+ offset=max(0,int(offset)); where=[]; args=[]
+ if entity: where.append('entity=?'); args.append(entity)
+ if operation: where.append('operation=?'); args.append(operation)
+ if search:
+  where.append("instr(lower(record_id || ' ' || coalesce(before_json,'') || ' ' || coalesce(after_json,'')),lower(?))>0"); args.append(search)
+ clause=' WHERE '+' AND '.join(where) if where else ''
+ with connect() as c:
+  c.execute('BEGIN'); c.row_factory=sqlite3.Row
+  total=c.execute('SELECT count(*) FROM audit_events'+clause,args).fetchone()[0]
+  rows=[dict(r) for r in c.execute('SELECT * FROM audit_events'+clause+' ORDER BY event_id DESC LIMIT 25 OFFSET ?',(*args,offset))]
+ return {'total':total,'rows':rows}
+
 def backup():
  return snapshot(DB)
 
@@ -124,7 +196,10 @@ def validate_changes(d, old, importing):
     if r['type']=='Transferência' and r.get('pasture') and 'locationRecords' in cfg and not any(l.get('name')==r['pasture'] and l.get('farm')==r['destination'] and l.get('active') for l in cfg['locationRecords']): raise ValueError('Pasto não pertence à fazenda de destino')
     if r['type']=='Mudança de pasto' and 'locationRecords' in cfg and not any(l.get('name')==r['destination'] and l.get('active') and (l.get('farm') or '')==(a.get('farm') or '') and (not r.get('pasture') or r['pasture']==l.get('name')) for l in cfg['locationRecords']): raise ValueError('Pasto de destino inválido')
 
-def write(d,rev,importing=False):
+def write(d,rev,importing=False,source=None):
+ with LOCK: return _write(d,rev,importing,source)
+
+def _write(d,rev,importing=False,source=None):
  old,current=state()
  if rev!=current: raise ValueError('Base alterada em outra janela. Recarregue a página.')
  if not isinstance(d,dict) or type(rev) is not int or type(importing) is not bool: raise ValueError('Solicitação inválida')
@@ -252,9 +327,17 @@ def write(d,rev,importing=False):
    log_related(old[k],d[k],fields,label,resolve_ferro)
   log_related(old['config'].get('costs',[]),costs,('date','type','cents','allocation','note'),'Custo (centavos)',lambda r,new:r.get('animalId'))
   log_related(old['config'].get('saleAllocations',[]),allocations,('saleId','cents','allocation'),'Rateio de receita (centavos)',lambda r,new:r.get('animalId'))
+ if importing:
+  for a in d['animals']:
+   previous_a=previous.get(a['id'])
+   incoming=a.get('audit',[])
+   a['audit']=list(previous_a.get('audit',[])) if previous_a else ([x for x in incoming if isinstance(x,dict)] if isinstance(incoming,list) else [])
  validate_changes(d,old,importing)
  backup() # snapshot anterior; inclusive antes de importações
  with connect() as c:
+  c.execute('BEGIN IMMEDIATE')
+  if int(c.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0])!=current: raise ValueError('Base alterada em outra janela.')
+  audit_diff(c,old,d,current+1,source or ('Importação' if importing else 'Aplicativo'))
   for k in ('status_history','weights','moves','sales','animals'): c.execute('DELETE FROM '+k)
   c.executemany('INSERT INTO animals VALUES(?,?,?,?)',((a['id'],a['ferro'],a['status'],json.dumps({k:v for k,v in a.items() if k!='statusHistory'},ensure_ascii=False)) for a in d['animals']))
   c.executemany('INSERT INTO status_history VALUES(?,?,?)',((a['ferro'],i,json.dumps(h,ensure_ascii=False)) for a in d['animals'] for i,h in enumerate(a.get('statusHistory',[]))))
@@ -277,6 +360,11 @@ class Handler(BaseHTTPRequestHandler):
    if path=='/api/update-info': return self.send({'version':VERSION,'history':update_history(),'settings':settings(),'external_status':external_status()})
    if path=='/api/state':
     d,r=state(); return self.send({'data':d,'revision':r,'token':TOKEN})
+   if path=='/api/audit':
+    from urllib.parse import parse_qs
+    q=parse_qs(urlparse(self.path).query); get=lambda k,default='':q.get(k,[default])[0]
+    try: return self.send(audit_page(get('offset','0'),get('search'),get('entity'),get('operation')))
+    except (ValueError,TypeError): return self.send({'error':'Filtro inválido'},400)
    if path=='/api/backups': return self.send({'path':str(DATA),'files':[p.name for p in sorted(BACK.glob('*.sqlite3'),reverse=True)],'carbon':(ROOT/'vendor/carbon.css').exists()})
   if path.lstrip('/') in ASSET_NAMES and path.startswith('/assets/'):
    name=path[1:]; p=ROOT/name
@@ -317,8 +405,10 @@ class Handler(BaseHTTPRequestHandler):
      with sqlite3.connect(':memory:') as src:
       with sqlite3.connect(p) as disk: disk.backup(src)
       if src.execute('PRAGMA integrity_check').fetchone()[0]!='ok': raise ValueError('Backup corrompido')
-      rev=state()[1]; backup()
-      with connect() as dst: src.backup(dst); ensure_indexes(dst); dst.execute("UPDATE meta SET value=? WHERE key='revision'",(str(rev+1),))
+      if src.execute('PRAGMA user_version').fetchone()[0]>SCHEMA_VERSION: raise ValueError('Backup de versão mais recente')
+      if src.execute('PRAGMA foreign_key_check').fetchone(): raise ValueError('Backup com referências inválidas')
+      restored,_=read_state(src)
+      write(restored,state()[1],True,'Restauração SQLite')
      return self.send({'ok':True})
    return self.send({'error':'Não encontrado'},404)
   except Exception as e: return self.send({'error':str(e)},400)
