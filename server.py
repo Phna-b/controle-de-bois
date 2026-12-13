@@ -1,3 +1,4 @@
+from contextlib import closing
 import os, sys, json, sqlite3, threading, webbrowser, re, secrets, math
 from pathlib import Path
 from datetime import datetime
@@ -5,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from datetime import timezone
-from local_settings import settings, atomic_json, external_dir, external_status, snapshot
+from local_settings import settings, atomic_json, external_dir, external_status, snapshot, retention, validate_backup, validate_connection, open_readonly
 ROOT=Path(__file__).resolve().parent
 DATA=Path(os.environ.get('BOVIMAX_DATA',str(Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'BoviMax'/'data')))
 DATA.mkdir(parents=True,exist_ok=True); BACK=DATA/'backups'; BACK.mkdir(exist_ok=True)
@@ -364,7 +365,7 @@ def _write(d,rev,importing=False,source=None):
   c.execute("UPDATE meta SET value=? WHERE key='config'",(json.dumps(d['config'],ensure_ascii=False),)); c.execute("UPDATE meta SET value=? WHERE key='revision'",(str(current+1),))
  if settings()['external_backup']:
   try: backup()
-  except OSError: pass
+  except (OSError,ValueError,sqlite3.Error): pass
  return current+1
 
 class Handler(BaseHTTPRequestHandler):
@@ -408,7 +409,7 @@ class Handler(BaseHTTPRequestHandler):
     if path=='/api/local-settings':
      value=str(d.get('external_backup','')).strip()
      if value: external_dir(value)
-     atomic_json(DATA/'local_settings.json',{'auto_update':d.get('auto_update') is True,'external_backup':value})
+     atomic_json(DATA/'local_settings.json',{'auto_update':d.get('auto_update') is True,'external_backup':value,'external_retention':retention(d.get('external_retention',0))})
      if value: backup()
      return self.send({'ok':True,'external_status':external_status()})
     if path=='/api/install-update':
@@ -416,12 +417,18 @@ class Handler(BaseHTTPRequestHandler):
      return self.send({'ok':True})
     if path=='/api/state': return self.send({'revision':write(d['data'],d['revision'],d.get('importing',False))})
     if path=='/api/backup': return self.send({'file':backup()})
-    if path=='/api/restore':
+    if path in ('/api/restore','/api/verify-backup'):
      name=d['file']; p=BACK/name
      if p.name!=name or not re.fullmatch(r'bovimax-[0-9-]+\.sqlite3',name) or not p.is_file(): raise ValueError('Backup inválido')
+     if p.is_symlink(): raise ValueError('Backup inválido')
+     if path=='/api/verify-backup':
+      validate_backup(p)
+      return self.send({'ok':True,'message':'Integridade SQLite e referências verificadas.'})
      if d['revision']!=state()[1]: raise ValueError('Recarregue a página')
-     with sqlite3.connect(':memory:') as src:
-      with sqlite3.connect(p) as disk: disk.backup(src)
+     validate_backup(p)
+     with closing(sqlite3.connect(':memory:')) as src:
+      with closing(open_readonly(p)) as disk: disk.backup(src)
+      validate_connection(src)
       if src.execute('PRAGMA integrity_check').fetchone()[0]!='ok': raise ValueError('Backup corrompido')
       if src.execute('PRAGMA user_version').fetchone()[0]>SCHEMA_VERSION: raise ValueError('Backup de versão mais recente')
       if src.execute('PRAGMA foreign_key_check').fetchone(): raise ValueError('Backup com referências inválidas')
