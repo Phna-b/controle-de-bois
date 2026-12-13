@@ -33,7 +33,7 @@ def ver(s):
  if not re.fullmatch(r'v?\d+\.\d+\.\d+',s): raise ValueError('Versão inválida')
  return tuple(map(int,s.lstrip('v').split('.')))
 # Trust anchor: generated once by the repository owner, never downloaded from a release.
-SIGNING_MODULUS = "CONFIGURE_PUBLIC_KEY"
+SIGNING_MODULUS = "b089b03954020def1237ea92b9a8a3848ba9e862689f7cd0261e291415eaf67ebc53bf6320abbf5d9520b4ce48ea44cf1e1941f338cdecb5d40ec212fd522a08ae3e580316b85fa22545a28e4238725dc18a16d9d889adc3eb0eaae16dd6227c6e4f7ead0397b535c1771ed890bed3aa4e19e9c59ac312ebce9cf75930b31c9063d630183c1cf516f9e19b322adc1912250ebb0ccdf835b8565c1eeb484150f7c56998fb928f19472dc0419ff21231f7391ffccb3c92186865612a888a01073b9307ce066f33ef9971fe4f68953b3585f4b4ee499f867f108c1d1cdb1af57f2ea1d2d0b2ee8febe4244854e552edd4f3a00f6310984d547426af4eb8c2b6ef5d9ac9fb70041489140f8ec3b3d56445b959164b7a67d36b03cb69a089949ebc77c7348484590e18c662976278e93ac1f8c171fae5f76fa2324f9b74c66f7a67aa3401725515410bcc01182dcf63ccccf43cd194788b930e41f5a71d55a9aa6f9f6dd42d839fb9e86e1795910005921c0e9f653224006749fa17e48ba6a22c935d"
 SIGNING_EXPONENT = 65537
 
 def verify_manifest(raw, signature, modulus=None):
